@@ -664,8 +664,8 @@ find_youtube_match() {
     local lines
     lines=$(yt-dlp --ignore-config --no-warnings --skip-download --print "%(id)s	%(title)s	%(duration)s" "$query" 2>/dev/null) || return 1
     local best_id='' best_diff=999999
-    local vid vtitle vdur diff
-    while IFS=$'\t' read -r vid vtitle vdur; do
+    local vid _vtitle vdur diff
+    while IFS=$'\t' read -r vid _vtitle vdur; do
         [[ -z "$vid" || -z "$vdur" ]] && continue
         vdur=${vdur%.*}
         diff=$(( vdur > target_sec ? vdur - target_sec : target_sec - vdur ))
