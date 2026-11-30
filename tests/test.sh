@@ -17,6 +17,8 @@ help_output=$("$project_dir/yt" --help)
 if "$project_dir/yt" --nao-existe >/dev/null 2>&1; then fail 'argumento desconhecido'; fi
 if "$project_dir/yt" --download-dir --cookies-from-browser >/dev/null 2>&1; then fail 'valor de pasta interpretado como flag'; fi
 if "$project_dir/yt" --cookies-from-browser --download-dir >/dev/null 2>&1; then fail 'valor de navegador interpretado como flag'; fi
+if "$project_dir/yt" --spotify-list >/dev/null 2>&1; then fail 'falta de URL no --spotify-list'; fi
+if "$project_dir/yt" --spotify-list https://invalido.com >/dev/null 2>&1; then fail 'URL inválida no --spotify-list'; fi
 [[ "$(bash "$project_dir/install.sh" --version)" == 'install.sh 1.2.0' ]] || fail 'versão do instalador'
 bash "$project_dir/install.sh" --help | grep -Fq 'Uso: bash install.sh' || fail 'ajuda do instalador'
 if bash "$project_dir/install.sh" --nao-existe >/dev/null 2>&1; then fail 'argumento desconhecido do instalador'; fi
@@ -97,7 +99,7 @@ full=$(YT_PREVIEW=100x40 YT_PREVIEW_SEL=4 "$project_dir/yt")
 plain=$(strip_ansi <<<"$full")
 for expected in 'ERROR-404' 'ERROR404 // MEDIA CONSOLE' '[ v1.2.0 ]' 'status: online // select an option' \
     ' 01  Vídeo MP4' ' 08  Atualizar dependências' ' 10  Usar cookies do navegador' \
-    ' 11  Verificar atualização do yt' ' 00  Sair' 'downloads: '; do
+    ' 11  Verificar atualização do yt' ' 12  Spotify (playlist MP3)' ' 00  Sair' 'downloads: '; do
     [[ "$plain" == *"$expected"* ]] || fail "visual do menu sem: $expected"
 done
 [[ $(grep -Fc $'\033[48;2;93;255;56m' <<<"$full") -eq 1 ]] || fail 'deve haver exatamente uma linha selecionada'

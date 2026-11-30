@@ -4,6 +4,7 @@
 )
 
 $ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { }
 $Version = '1.2.0'
 $ProjectUrl = 'https://github.com/stack-Error404/yt-downloader-cli'
 $GitHubApiTags = 'https://api.github.com/repos/stack-Error404/yt-downloader-cli/tags?per_page=100'
@@ -33,6 +34,23 @@ function Assert-MinVersion {
 }
 Assert-MinVersion
 
+# Reconhece links e URIs do Spotify e devolve o tipo e o id do recurso.
+function Get-SpotifyTarget([string]$Url) {
+    if ([string]::IsNullOrWhiteSpace($Url)) { return $null }
+    $value = $Url.Trim()
+    if ($value -match '^spotify:(playlist|album|track):([A-Za-z0-9]+)') {
+        return @{ Kind = $Matches[1]; Id = $Matches[2] }
+    }
+    if ($value -notmatch '^[a-z][a-z0-9+.-]*://') { $value = "https://$value" }
+    try { $uri = [Uri]$value } catch { return $null }
+    $hostName = $uri.Host.ToLowerInvariant()
+    if ($hostName -notin @('open.spotify.com', 'play.spotify.com')) { return $null }
+    if ($uri.AbsolutePath -match '^/(playlist|album|track)/([A-Za-z0-9]+)') {
+        return @{ Kind = $Matches[1]; Id = $Matches[2] }
+    }
+    return $null
+}
+
 function Show-Usage {
     @"
 Error404 // Media Console v$Version
@@ -44,10 +62,261 @@ Opções:
   -v, --version              Mostra a versão
   -d, --download-dir PASTA   Usa outra pasta nesta execução
   --cookies-from-browser B   Lê cookies do navegador B (ex.: firefox)
+  --spotify-list URL         Lista as faixas de uma playlist/album/faixa do Spotify
 
 Sem opções, abre o menu interativo.
 "@
 }
+
+# Le a lista de faixas de uma playlist/album/faixa do Spotify.
+# Usa a API oficial quando ha credenciais; senao le a pagina publica (embed).
+function Get-SpotifyTracks([string]$Kind, [string]$Id) {
+    $clientId = $env:SPOTIFY_CLIENT_ID
+    $clientSecret = $env:SPOTIFY_CLIENT_SECRET
+    if ($clientId -and $clientSecret) {
+        try {
+            return Get-SpotifyTracksFromApi $Kind $Id $clientId $clientSecret
+        } catch {
+            Write-Host "API do Spotify indisponivel ($($_.Exception.Message)); usando a pagina publica." -ForegroundColor Yellow
+        }
+    }
+    return Get-SpotifyTracksFromEmbed $Kind $Id
+}
+
+function New-SpotifyTrackRow([int]$Index, [string]$Title, [string]$Artist, [string]$Album, [int]$DurationMs) {
+    return [pscustomobject]@{ Index = $Index; Title = $Title; Artist = $Artist; Album = $Album; DurationMs = $DurationMs }
+}
+
+function Get-SpotifyTracksFromApi([string]$Kind, [string]$Id, [string]$ClientId, [string]$ClientSecret) {
+    $pair = "${ClientId}:${ClientSecret}"
+    $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pair))
+    $token = Invoke-RestMethod -Method Post -Uri 'https://accounts.spotify.com/api/token' -Headers @{ Authorization = "Basic $basic" } -Body @{ grant_type = 'client_credentials' } -TimeoutSec 20
+    $headers = @{ Authorization = "Bearer $($token.access_token)" }
+    $tracks = New-Object System.Collections.Generic.List[object]
+    $name = ''
+    if ($Kind -eq 'track') {
+        $single = Invoke-RestMethod -Uri "https://api.spotify.com/v1/tracks/$Id" -Headers $headers -TimeoutSec 20
+        $name = $single.name
+        $tracks.Add((New-SpotifyTrackRow 1 $single.name (($single.artists | ForEach-Object { $_.name }) -join ', ') $single.album.name $single.duration_ms))
+        return [pscustomobject]@{ Name = $name; Tracks = $tracks.ToArray() }
+    }
+    if ($Kind -eq 'album') {
+        $album = Invoke-RestMethod -Uri "https://api.spotify.com/v1/albums/$Id" -Headers $headers -TimeoutSec 20
+        $name = $album.name
+        $url = "https://api.spotify.com/v1/albums/$Id/tracks?limit=50&offset=0"
+    } else {
+        $info = Invoke-RestMethod -Uri "https://api.spotify.com/v1/playlists/$Id?fields=name" -Headers $headers -TimeoutSec 20
+        $name = $info.name
+        $url = "https://api.spotify.com/v1/playlists/$Id/tracks?limit=100&offset=0"
+    }
+    while ($url) {
+        $page = Invoke-RestMethod -Uri $url -Headers $headers -TimeoutSec 30
+        foreach ($item in $page.items) {
+            if ($Kind -eq 'album') { $track = $item } else { $track = $item.track }
+            if ($null -eq $track) { continue }
+            if ($track.PSObject.Properties.Name -contains 'is_local' -and $track.is_local) { continue }
+            $tracks.Add((New-SpotifyTrackRow ($tracks.Count + 1) $track.name (($track.artists | ForEach-Object { $_.name }) -join ', ') $track.album.name $track.duration_ms))
+        }
+        $url = $page.next
+    }
+    return [pscustomobject]@{ Name = $name; Tracks = $tracks.ToArray() }
+}
+
+function Get-SpotifyTracksFromEmbed([string]$Kind, [string]$Id) {
+    $uri = "https://open.spotify.com/embed/$Kind/$Id"
+    $response = Invoke-WebRequest -Uri $uri -Headers @{ 'User-Agent' = 'Mozilla/5.0' } -TimeoutSec 30 -UseBasicParsing
+    $match = [regex]::Match($response.Content, '(?s)<script id="__NEXT_DATA__" type="application/json">(.*?)</script>')
+    if (-not $match.Success) { throw 'Nao foi possivel ler a pagina do Spotify.' }
+    $json = $match.Groups[1].Value | ConvertFrom-Json
+    $entity = $json.props.pageProps.state.data.entity
+    $rows = New-Object System.Collections.Generic.List[object]
+    $index = 0
+    if ($Kind -eq 'track' -or -not $entity.trackList) {
+        $artist = if ($entity.artists) { (($entity.artists | ForEach-Object { $_.name }) -join ', ') } else { '' }
+        $title = if ($entity.title) { $entity.title } else { $entity.name }
+        $album = if ($entity.name) { $entity.name } else { $title }
+        $duration = if ($entity.duration) { [int]$entity.duration } else { 0 }
+        $rows.Add((New-SpotifyTrackRow 1 $title $artist $album $duration))
+    } else {
+        foreach ($entry in $entity.trackList) {
+            if ($entry.PSObject.Properties.Name -contains 'isPlayable' -and -not $entry.isPlayable) { continue }
+            $index++
+            $artist = ($entry.subtitle -replace [char]0x00A0, ' ')
+            $rows.Add((New-SpotifyTrackRow $index $entry.title $artist $entity.name ([int]$entry.duration)))
+        }
+    }
+    return [pscustomobject]@{ Name = $entity.name; Tracks = $rows.ToArray() }
+}
+
+function Format-SpotifyDuration([int]$Milliseconds) {
+    $total = [int][Math]::Floor($Milliseconds / 1000)
+    return ('{0}:{1:00}' -f [int][Math]::Floor($total / 60), ($total % 60))
+}
+
+# Imprime a lista de faixas e devolve o codigo de saida (0 = ok, 2 = erro).
+function Show-SpotifyList([string]$Url) {
+    $target = Get-SpotifyTarget $Url
+    if (-not $target) {
+        [Console]::Error.WriteLine('Link do Spotify invalido. Use um link de playlist, album ou faixa.')
+        return 2
+    }
+    try {
+        $result = Get-SpotifyTracks $target.Kind $target.Id
+    } catch {
+        [Console]::Error.WriteLine("Falha ao ler o Spotify: $($_.Exception.Message)")
+        return 2
+    }
+    if (-not $result.Tracks -or $result.Tracks.Count -eq 0) {
+        [Console]::Error.WriteLine('Nenhuma faixa encontrada.')
+        return 2
+    }
+    Write-Host $result.Name -ForegroundColor Red
+    foreach ($track in $result.Tracks) {
+        Write-Host ('{0:00}  {1} - {2}  ({3})' -f $track.Index, $track.Artist, $track.Title, (Format-SpotifyDuration $track.DurationMs))
+    }
+    return 0
+}
+
+
+
+# Converte "1,3,5-8" (ou vazio / "tudo") em uma lista de faixas, na ordem original.
+function Select-SpotifyTracks($Tracks, [string]$Selection) {
+    $wanted = @{}
+    if ([string]::IsNullOrWhiteSpace($Selection) -or $Selection.Trim() -match '^(t|tudo|all|\*)$') {
+        foreach ($track in $Tracks) { $wanted[$track.Index] = $true }
+    } else {
+        foreach ($part in ($Selection -split ',')) {
+            $piece = $part.Trim()
+            if ($piece -match '^(\d+)\s*-\s*(\d+)$') {
+                $first = [int]$Matches[1]
+                $last = [int]$Matches[2]
+                if ($first -gt $last) { $swap = $first; $first = $last; $last = $swap }
+                foreach ($track in $Tracks) {
+                    if ($track.Index -ge $first -and $track.Index -le $last) { $wanted[$track.Index] = $true }
+                }
+            } elseif ($piece -match '^\d+$') {
+                $wanted[[int]$piece] = $true
+            }
+        }
+    }
+    return @($Tracks | Where-Object { $wanted.ContainsKey($_.Index) })
+}
+
+function ConvertTo-SafeFileName([string]$Name) {
+    $safe = $Name -replace '[\\/:*?"<>|]', '_'
+    $safe = ($safe -replace '\s+', ' ').Trim()
+    if ($safe.Length -gt 100) { $safe = $safe.Substring(0, 100).Trim() }
+    if (-not $safe) { $safe = 'sem-nome' }
+    return $safe
+}
+
+# Procura a faixa no YouTube e devolve o id do video com duracao mais proxima.
+function Find-YouTubeMatch($Track) {
+    $query = "ytsearch5:$($Track.Artist) - $($Track.Title)"
+    $lines = & yt-dlp --ignore-config --no-warnings --skip-download --print "%(id)s`t%(title)s`t%(duration)s" $query 2>$null
+    if (-not $lines) { return $null }
+    $targetSeconds = [int][Math]::Floor($Track.DurationMs / 1000)
+    $best = $null
+    $bestDiff = [double]::MaxValue
+    foreach ($line in @($lines)) {
+        $fields = $line -split "`t"
+        if ($fields.Count -lt 3) { continue }
+        $seconds = 0.0
+        if (-not [double]::TryParse($fields[2], [ref]$seconds)) { continue }
+        $diff = [Math]::Abs($seconds - $targetSeconds)
+        if ($diff -lt $bestDiff) { $bestDiff = $diff; $best = $fields[0] }
+    }
+    if ($null -eq $best) { return $null }
+    if ($bestDiff -gt 60) { Write-Host ('  aviso: melhor resultado tem {0:N0}s de diferenca' -f $bestDiff) -ForegroundColor Yellow }
+    return $best
+}
+
+# Baixa o audio do video e regrava as tags com os metadados do Spotify.
+function Save-SpotifyTrack($Track, [string]$VideoId, [string]$DestDir) {
+    $fileName = ('{0:00} - {1} - {2}.mp3' -f $Track.Index, (ConvertTo-SafeFileName $Track.Artist), (ConvertTo-SafeFileName $Track.Title))
+    $finalPath = Join-Path $DestDir $fileName
+    if (Test-Path -LiteralPath $finalPath) {
+        Write-Host '  ja existe, pulando' -ForegroundColor DarkGray
+        return 'skipped'
+    }
+    $tempDir = Join-Path ([IO.Path]::GetTempPath()) ('yt-spotify-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
+    try {
+        $tempPattern = Join-Path $tempDir 'audio.%(ext)s'
+        & yt-dlp --ignore-config --no-playlist --no-warnings --no-progress -f 'bestaudio/best' -x --audio-format mp3 --audio-quality 0 -o $tempPattern "https://www.youtube.com/watch?v=$VideoId" | Out-Null
+        $tempMp3 = Join-Path $tempDir 'audio.mp3'
+        if (-not (Test-Path -LiteralPath $tempMp3)) { return 'failed' }
+        & ffmpeg -y -loglevel error -i $tempMp3 -c copy -metadata "title=$($Track.Title)" -metadata "artist=$($Track.Artist)" -metadata "album=$($Track.Album)" -metadata "track=$($Track.Index)" $finalPath | Out-Null
+        if (Test-Path -LiteralPath $finalPath) { return 'ok' }
+        return 'failed'
+    } finally {
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $tempDir
+    }
+}
+
+function Start-SpotifyDownload {
+    Clear-Menu
+    Write-Host 'Spotify (playlist, album ou faixa em MP3)' -ForegroundColor Red
+    Write-Host 'O audio vem do YouTube; os metadados vem do Spotify.' -ForegroundColor DarkGray
+    if (-not (Read-Url)) { Pause-Menu; return }
+    $target = Get-SpotifyTarget $script:Url
+    if (-not $target) {
+        Write-Host 'Link do Spotify invalido. Use playlist, album ou faixa.' -ForegroundColor Red
+        Pause-Menu
+        return
+    }
+    try {
+        $result = Get-SpotifyTracks $target.Kind $target.Id
+    } catch {
+        Write-Host "Falha ao ler o Spotify: $($_.Exception.Message)" -ForegroundColor Red
+        Pause-Menu
+        return
+    }
+    if (-not $result.Tracks -or $result.Tracks.Count -eq 0) {
+        Write-Host 'Nenhuma faixa encontrada.' -ForegroundColor Red
+        Pause-Menu
+        return
+    }
+    Write-Host "`n$($result.Name) - $($result.Tracks.Count) faixas`n" -ForegroundColor Cyan
+    foreach ($track in $result.Tracks) {
+        Write-Host ('{0:00}  {1} - {2}  ({3})' -f $track.Index, $track.Artist, $track.Title, (Format-SpotifyDuration $track.DurationMs))
+    }
+    $selection = Read-Host "`nFaixas (ENTER = todas, ex.: 1,3,5-8)"
+    $picked = @(Select-SpotifyTracks $result.Tracks $selection)
+    if ($picked.Count -eq 0) {
+        Write-Host 'Nenhuma faixa selecionada.' -ForegroundColor Red
+        Pause-Menu
+        return
+    }
+    $destDir = Join-Path (Join-Path $DownloadDir 'Spotify') (ConvertTo-SafeFileName $result.Name)
+    New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+    Write-Host "`n$($picked.Count) faixa(s) para: $destDir`n" -ForegroundColor Cyan
+    $ok = 0
+    $skipped = 0
+    $failed = @()
+    $position = 0
+    foreach ($track in $picked) {
+        $position++
+        Write-Host ('[{0}/{1}] {2} - {3}' -f $position, $picked.Count, $track.Artist, $track.Title) -ForegroundColor White
+        $videoId = Find-YouTubeMatch $track
+        if (-not $videoId) {
+            Write-Host '  nao encontrado no YouTube' -ForegroundColor Yellow
+            $failed += "$($track.Artist) - $($track.Title)"
+            continue
+        }
+        $status = Save-SpotifyTrack $track $videoId $destDir
+        if ($status -eq 'ok') { $ok++ }
+        elseif ($status -eq 'skipped') { $skipped++ }
+        else {
+            Write-Host '  falhou ao baixar' -ForegroundColor Yellow
+            $failed += "$($track.Artist) - $($track.Title)"
+        }
+    }
+    Write-Host "`nConcluido: $ok baixada(s), $skipped ja existia(m), $($failed.Count) falha(s)." -ForegroundColor Green
+    foreach ($item in $failed) { Write-Host "  falhou: $item" -ForegroundColor Yellow }
+    Complete-Download 0
+}
+
 
 for ($i = 0; $i -lt $CliArgs.Count; $i++) {
     switch ($CliArgs[$i]) {
@@ -83,8 +352,16 @@ for ($i = 0; $i -lt $CliArgs.Count; $i++) {
                 exit 2
             }
         }
+        { $_ -in '--spotify-list' } {
+            if ($i + 1 -ge $CliArgs.Count -or [string]::IsNullOrWhiteSpace($CliArgs[$i + 1]) -or $CliArgs[$i + 1].StartsWith('-')) {
+                [Console]::Error.WriteLine('Erro: --spotify-list exige um link do Spotify.')
+                exit 2
+            }
+            $i++
+            exit (Show-SpotifyList $CliArgs[$i])
+        }
+        { $_ -like '--spotify-list=*' } { exit (Show-SpotifyList $_.Substring('--spotify-list='.Length)) }
         default {
-            [Console]::Error.WriteLine("Erro: argumento desconhecido: $($CliArgs[$i])")
             [Console]::Error.WriteLine((Show-Usage))
             exit 2
         }
@@ -381,9 +658,9 @@ $CSelected = "${Esc}[48;2;93;255;56m${Esc}[38;2;0;0;0m"
 $MenuLabels = @(
     'Vídeo MP4', 'Áudio MP3', 'Playlist MP4', 'Playlist MP3', 'Escolher qualidade',
     'TikTok', 'Abrir pasta de downloads', 'Atualizar dependências', 'Sobre',
-    'Usar cookies do navegador', 'Verificar atualização do yt', 'Sair'
+    'Usar cookies do navegador', 'Verificar atualização do yt', 'Spotify (playlist MP3)', 'Sair'
 )
-$MenuCodes = @(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0)
+$MenuCodes = @(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0)
 
 # Smiley em 14 colunas x 11 linhas de pontos Braille (gerado por tools/gen-banner.py).
 # Cada célula tem 3 dígitos hexadecimais: máscara Braille (2) e intensidade do vermelho (1).
@@ -459,7 +736,7 @@ function New-Frame([int]$Selected, [int]$Cols, [int]$Rows) {
     if ($w -ge 66 -and $Rows -ge 34) { $header = 11 }
     elseif ($w -ge 66 -and $Rows -ge 29) { $header = 6 }
     $n = $MenuCodes.Count
-    if ($Rows -lt (12 + $n + $header)) { return $null }
+    if ($Rows -lt (11 + $n + $header)) { return $null }
 
     $pad = ' ' * [int][Math]::Floor(($Cols - $w - 2) / 2)
     $lines = New-Object 'System.Collections.Generic.List[string]'
@@ -501,7 +778,6 @@ function New-Frame([int]$Selected, [int]$Cols, [int]$Rows) {
     $rule = '  ' + $CLine + ('─' * ($w - 4)) + $FReset
     & $line $rule
     & $line "  ${CCyan}status: online // select an option${FReset}"
-    & $line ''
     for ($i = 0; $i -lt $MenuCodes.Count; $i++) {
         $num = '{0:00}' -f $MenuCodes[$i]
         if ($i -eq $Selected) {
@@ -640,6 +916,7 @@ function Invoke-MenuChoice([string]$Choice) {
         '9' { Show-About }
         '10' { Configure-BrowserCookies }
         '11' { Invoke-SelfUpdate }
+        '12' { Start-SpotifyDownload }
         '0' { exit 0 }
         default { Write-Host 'Opção inválida.' -ForegroundColor Red; Pause-Menu }
     }

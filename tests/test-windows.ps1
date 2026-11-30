@@ -50,6 +50,12 @@ if ($LASTEXITCODE -ne 0 -or ($version -join '').Trim() -ne 'yt 1.2.0') { throw '
 & $PowerShell -NoLogo -NoProfile -File $ScriptPath --nao-existe 2>$null
 if ($LASTEXITCODE -ne 2) { throw 'Argumento desconhecido deveria retornar 2' }
 
+& $PowerShell -NoLogo -NoProfile -File $ScriptPath --spotify-list 2>$null
+if ($LASTEXITCODE -ne 2) { throw '--spotify-list sem URL deveria retornar 2' }
+
+& $PowerShell -NoLogo -NoProfile -File $ScriptPath --spotify-list https://invalido.com 2>$null
+if ($LASTEXITCODE -ne 2) { throw '--spotify-list com URL inválida deveria retornar 2' }
+
 $scriptBytes = [IO.File]::ReadAllBytes($ScriptPath)
 if ($scriptBytes.Length -lt 3 -or $scriptBytes[0] -ne 0xef -or $scriptBytes[1] -ne 0xbb -or $scriptBytes[2] -ne 0xbf) {
     throw 'yt.ps1 precisa de BOM UTF-8: o Windows PowerShell 5.1 lê o arquivo como ANSI sem ele e quebra o visual do menu.'
@@ -59,7 +65,7 @@ $env:YT_PREVIEW = '100x40'
 $env:YT_PREVIEW_SEL = '4'
 $preview = & $PowerShell -NoLogo -NoProfile -File $ScriptPath
 $previewText = $preview -join "`n"
-foreach ($expected in 'ERROR404 // MEDIA CONSOLE', 'status: online // select an option', 'downloads: ') {
+foreach ($expected in 'ERROR404 // MEDIA CONSOLE', 'status: online // select an option', 'downloads: ', 'Spotify (playlist MP3)') {
     if (-not $previewText.Contains($expected)) { throw "Visual do menu sem: $expected" }
 }
 if ($preview.Count -ne 35) { throw "Quadro completo deveria ter 35 linhas (veio $($preview.Count))" }
