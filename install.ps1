@@ -73,6 +73,9 @@ if ($InstallDir -notin $pathParts) {
     $newPath = (($pathParts + $InstallDir) -join ';')
     [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
 }
+if ($env:PATH -split ';' -notcontains $InstallDir) {
+    $env:PATH = "$InstallDir;$env:PATH"
+}
 
 Write-Host "`nError404 // Media Console v$Version instalado em: $InstallDir" -ForegroundColor Green
 Write-Host 'Abra um novo PowerShell ou Prompt de Comando e execute: yt'
