@@ -13,13 +13,13 @@ pass 'sintaxe Bash'
 
 help_output=$("$project_dir/yt" --help)
 [[ "$help_output" == *'Uso: yt [opções]'* ]] || fail '--help'
-[[ "$("$project_dir/yt" --version)" == 'yt 1.2.0' ]] || fail '--version'
+[[ "$("$project_dir/yt" --version)" == 'yt 1.3.0' ]] || fail '--version'
 if "$project_dir/yt" --nao-existe >/dev/null 2>&1; then fail 'argumento desconhecido'; fi
 if "$project_dir/yt" --download-dir --cookies-from-browser >/dev/null 2>&1; then fail 'valor de pasta interpretado como flag'; fi
 if "$project_dir/yt" --cookies-from-browser --download-dir >/dev/null 2>&1; then fail 'valor de navegador interpretado como flag'; fi
 if "$project_dir/yt" --spotify-list >/dev/null 2>&1; then fail 'falta de URL no --spotify-list'; fi
 if "$project_dir/yt" --spotify-list https://invalido.com >/dev/null 2>&1; then fail 'URL inválida no --spotify-list'; fi
-[[ "$(bash "$project_dir/install.sh" --version)" == 'install.sh 1.2.0' ]] || fail 'versão do instalador'
+[[ "$(bash "$project_dir/install.sh" --version)" == 'install.sh 1.3.0' ]] || fail 'versão do instalador'
 bash "$project_dir/install.sh" --help | grep -Fq 'Uso: bash install.sh' || fail 'ajuda do instalador'
 if bash "$project_dir/install.sh" --nao-existe >/dev/null 2>&1; then fail 'argumento desconhecido do instalador'; fi
 pass 'argumentos do CLI'
@@ -204,10 +204,10 @@ fi
 lock_msg=$(HOME="$update_home" "$project_dir/yt" --version 2>&1 >/dev/null) || true
 [[ "$lock_msg" == *'foi substituída por uma atualização já confirmada'* ]] || fail 'mensagem de bloqueio ausente'
 printf '0.0.1\n' > "$update_home/.local/share/error404-media-console/min-version"
-[[ "$(HOME="$update_home" "$project_dir/yt" --version)" == 'yt 1.2.0' ]] \
+[[ "$(HOME="$update_home" "$project_dir/yt" --version)" == 'yt 1.3.0' ]] \
     || fail 'min-version anterior à instalada não deveria bloquear'
 rm -f -- "$update_home/.local/share/error404-media-console/min-version"
-[[ "$(HOME="$update_home" "$project_dir/yt" --version)" == 'yt 1.2.0' ]] \
+[[ "$(HOME="$update_home" "$project_dir/yt" --version)" == 'yt 1.3.0' ]] \
     || fail 'sem min-version não deveria bloquear'
 pass 'bloqueio local de versão substituída (min-version)'
 

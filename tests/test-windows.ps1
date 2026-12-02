@@ -45,7 +45,7 @@ $help = & $PowerShell -NoLogo -NoProfile -File $ScriptPath --help
 if ($LASTEXITCODE -ne 0 -or ($help -join "`n") -notmatch 'Uso: yt') { throw 'Falha em --help' }
 
 $version = & $PowerShell -NoLogo -NoProfile -File $ScriptPath --version
-if ($LASTEXITCODE -ne 0 -or ($version -join '').Trim() -ne 'yt 1.2.0') { throw 'Falha em --version' }
+if ($LASTEXITCODE -ne 0 -or ($version -join '').Trim() -ne 'yt 1.3.0') { throw 'Falha em --version' }
 
 & $PowerShell -NoLogo -NoProfile -File $ScriptPath --nao-existe 2>$null
 if ($LASTEXITCODE -ne 2) { throw 'Argumento desconhecido deveria retornar 2' }
@@ -89,7 +89,7 @@ try {
     if ($LASTEXITCODE -ne 1) { throw 'Cópia substituída por atualização confirmada deveria ser bloqueada' }
     Set-Content -LiteralPath (Join-Path $stateDir 'min-version.txt') -Value '0.0.1' -NoNewline
     $unlocked = & $PowerShell -NoLogo -NoProfile -File $ScriptPath --version
-    if ($LASTEXITCODE -ne 0 -or ($unlocked -join '').Trim() -ne 'yt 1.2.0') { throw 'min-version anterior à instalada não deveria bloquear' }
+    if ($LASTEXITCODE -ne 0 -or ($unlocked -join '').Trim() -ne 'yt 1.3.0') { throw 'min-version anterior à instalada não deveria bloquear' }
 } finally {
     $env:LOCALAPPDATA = $originalLocalAppData
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $updateHome
