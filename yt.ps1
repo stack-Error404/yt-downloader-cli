@@ -5,7 +5,7 @@
 
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { }
-$Version = '1.3.0'
+$Version = '1.3.1'
 $ProjectUrl = 'https://github.com/stack-Error404/yt-downloader-cli'
 $GitHubApiTags = 'https://api.github.com/repos/stack-Error404/yt-downloader-cli/tags?per_page=100'
 $GitHubRaw = 'https://raw.githubusercontent.com/stack-Error404/yt-downloader-cli'
@@ -664,8 +664,8 @@ function Get-LatestVersionTag {
 
 function Invoke-SelfUpdate {
     Clear-Menu
-    Write-Host 'Verificar atualização do yt' -ForegroundColor Red
-    Write-Host "Consultando $ProjectUrl...`n"
+    Write-Host 'Atualizar do GitHub' -ForegroundColor Red
+    Write-Host "Consultando as releases em $ProjectUrl...`n"
     $tag = Get-LatestVersionTag
     if ($null -eq $tag) {
         Write-Host 'Não foi possível verificar atualizações agora (rede indisponível ou GitHub inacessível).' -ForegroundColor Red
@@ -679,21 +679,33 @@ function Invoke-SelfUpdate {
         return
     }
     $latest = $tag.TrimStart('v')
-    if (-not (Test-VersionGt $latest $Version)) {
-        Write-Host "Você já está na versão mais recente (v$Version)." -ForegroundColor Green
+    $selfPath = $PSCommandPath
+    Write-Host "`nVersao no GitHub:" -ForegroundColor Red
+    Write-Host "  Instalada:  v$Version"
+    Write-Host "  Disponivel: v$latest" -ForegroundColor Green
+    Write-Host "  Arquivo:    $selfPath"
+    Write-Host "  Detalhes:   $ProjectUrl/tree/$tag`n" -ForegroundColor Cyan
+
+    if (Test-VersionGt $Version $latest) {
+        Write-Host "Sua copia local (v$Version) e mais nova que a ultima release (v$latest)." -ForegroundColor Cyan
+        Write-Host 'Nada a fazer - a versao local sera mantida.'
         Pause-Menu
         return
     }
-    Write-Host "`nNova versão disponível: v$latest (instalada: v$Version)" -ForegroundColor Red
-    Write-Host "Detalhes: $ProjectUrl/tree/$tag" -ForegroundColor Cyan
-    $resp = Read-Host "`nAtualizar agora? [s/N]"
+
+    if (Test-VersionGt $latest $Version) {
+        $resp = Read-Host "Baixar a v$latest do GitHub e substituir a copia instalada? [s/N]"
+    } else {
+        Write-Host "Voce ja esta na v$Version." -ForegroundColor Green
+        $resp = Read-Host 'Baixar e substituir a copia instalada por esta versao exata (reinstalar)? [s/N]'
+    }
     if ($resp -notmatch '^[sSyY]$') {
         Write-Host 'Atualização cancelada.'
         Pause-Menu
         return
     }
     if (Install-Update $tag $latest) {
-        Write-Host "`nAtualizado para v$latest." -ForegroundColor Green
+        Write-Host "`nCopia substituida por v$latest." -ForegroundColor Green
         Write-Host 'Encerrando para aplicar a nova versão — execute yt novamente.'
         exit 0
     }
@@ -734,7 +746,7 @@ $CSelected = "${Esc}[48;2;93;255;56m${Esc}[38;2;0;0;0m"
 $MenuLabels = @(
     'Vídeo MP4', 'Áudio MP3', 'Playlist MP4', 'Playlist MP3', 'Escolher qualidade',
     'TikTok', 'Abrir pasta de downloads', 'Atualizar dependências', 'Sobre',
-    'Usar cookies do navegador', 'Verificar atualização do yt', 'Spotify (playlist MP3)',
+    'Usar cookies do navegador', 'Atualizar do GitHub', 'Spotify (playlist MP3)',
     'Fila Spotify: Adicionar link', 'Fila Spotify: Baixar tudo', 'Sair'
 )
 $MenuCodes = @(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0)

@@ -13,13 +13,13 @@ pass 'sintaxe Bash'
 
 help_output=$("$project_dir/yt" --help)
 [[ "$help_output" == *'Uso: yt [opções]'* ]] || fail '--help'
-[[ "$("$project_dir/yt" --version)" == 'yt 1.3.0' ]] || fail '--version'
+[[ "$("$project_dir/yt" --version)" == 'yt 1.3.1' ]] || fail '--version'
 if "$project_dir/yt" --nao-existe >/dev/null 2>&1; then fail 'argumento desconhecido'; fi
 if "$project_dir/yt" --download-dir --cookies-from-browser >/dev/null 2>&1; then fail 'valor de pasta interpretado como flag'; fi
 if "$project_dir/yt" --cookies-from-browser --download-dir >/dev/null 2>&1; then fail 'valor de navegador interpretado como flag'; fi
 if "$project_dir/yt" --spotify-list >/dev/null 2>&1; then fail 'falta de URL no --spotify-list'; fi
 if "$project_dir/yt" --spotify-list https://invalido.com >/dev/null 2>&1; then fail 'URL inválida no --spotify-list'; fi
-[[ "$(bash "$project_dir/install.sh" --version)" == 'install.sh 1.3.0' ]] || fail 'versão do instalador'
+[[ "$(bash "$project_dir/install.sh" --version)" == 'install.sh 1.3.1' ]] || fail 'versão do instalador'
 bash "$project_dir/install.sh" --help | grep -Fq 'Uso: bash install.sh' || fail 'ajuda do instalador'
 if bash "$project_dir/install.sh" --nao-existe >/dev/null 2>&1; then fail 'argumento desconhecido do instalador'; fi
 pass 'argumentos do CLI'
@@ -97,9 +97,9 @@ strip_ansi() { sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g'; }
 
 full=$(YT_PREVIEW=100x40 YT_PREVIEW_SEL=6 "$project_dir/yt")
 plain=$(strip_ansi <<<"$full")
-for expected in 'ERROR-404' 'ERROR404 // MEDIA CONSOLE' '[ v1.3.0 ]' 'status: online // select an option' \
+for expected in 'ERROR-404' 'ERROR404 // MEDIA CONSOLE' '[ v1.3.1 ]' 'status: online // select an option' \
     ' 01  Vídeo MP4' ' 08  Atualizar dependências' ' 10  Usar cookies do navegador' \
-    ' 11  Verificar atualização do yt' ' 12  Spotify (playlist MP3)' ' 13  Fila Spotify: Adicionar link' \
+    ' 11  Atualizar do GitHub' ' 12  Spotify (playlist MP3)' ' 13  Fila Spotify: Adicionar link' \
     ' 14  Fila Spotify: Baixar tudo' ' 00  Sair' 'downloads: '; do
     [[ "$plain" == *"$expected"* ]] || fail "visual do menu sem: $expected"
 done
@@ -205,10 +205,10 @@ fi
 lock_msg=$(HOME="$update_home" "$project_dir/yt" --version 2>&1 >/dev/null) || true
 [[ "$lock_msg" == *'foi substituída por uma atualização já confirmada'* ]] || fail 'mensagem de bloqueio ausente'
 printf '0.0.1\n' > "$update_home/.local/share/error404-media-console/min-version"
-[[ "$(HOME="$update_home" "$project_dir/yt" --version)" == 'yt 1.3.0' ]] \
+[[ "$(HOME="$update_home" "$project_dir/yt" --version)" == 'yt 1.3.1' ]] \
     || fail 'min-version anterior à instalada não deveria bloquear'
 rm -f -- "$update_home/.local/share/error404-media-console/min-version"
-[[ "$(HOME="$update_home" "$project_dir/yt" --version)" == 'yt 1.3.0' ]] \
+[[ "$(HOME="$update_home" "$project_dir/yt" --version)" == 'yt 1.3.1' ]] \
     || fail 'sem min-version não deveria bloquear'
 pass 'bloqueio local de versão substituída (min-version)'
 

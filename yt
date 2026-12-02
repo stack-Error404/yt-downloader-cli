@@ -2,7 +2,7 @@
 # Error404 // Media Console
 set -u
 
-VERSION="1.3.0"
+VERSION="1.3.1"
 AUTHOR="Error404"
 PROJECT_URL="https://github.com/stack-Error404/yt-downloader-cli"
 GITHUB_API_TAGS="https://api.github.com/repos/stack-Error404/yt-downloader-cli/tags?per_page=100"
@@ -400,8 +400,8 @@ self_update() {
     local tags_json tag latest resp
     local -a candidate_tags=()
     screen
-    printf '%s%sVerificar atualização do yt%s\n\n' "$RED" "$BOLD" "$RESET"
-    printf 'Consultando %s...\n' "$PROJECT_URL"
+    printf '%s%sAtualizar do GitHub%s\n\n' "$RED" "$BOLD" "$RESET"
+    printf 'Consultando as releases em %s...\n' "$PROJECT_URL"
     tags_json=$(curl -fsSL --retry 2 --max-time 10 --proto '=https' --tlsv1.2 \
         -H 'Accept: application/vnd.github+json' "$GITHUB_API_TAGS" 2>/dev/null)
     if [[ -z "$tags_json" ]]; then
@@ -422,17 +422,24 @@ self_update() {
         version_gt "${t#v}" "${tag#v}" && tag=$t
     done
     latest=${tag#v}
-    if ! version_gt "$latest" "$VERSION"; then
-        printf '\n%sVocê já está na versão mais recente (v%s).%s\n' "$GREEN" "$VERSION" "$RESET"
-        pause; return
-    fi
 
-    printf '\n%s%s┌── Nova versão disponível ──%s\n' "$RED" "$BOLD" "$RESET"
+    printf '\n%s%s┌── Versão no GitHub ──%s\n' "$RED" "$BOLD" "$RESET"
     printf '%s│%s Instalada:  v%s\n' "$RED" "$RESET" "$VERSION"
     printf '%s│%s Disponível: %sv%s%s\n' "$RED" "$RESET" "$GREEN" "$latest" "$RESET"
-    printf '%s│%s Detalhes: %s/tree/%s\n' "$RED" "$RESET" "$PROJECT_URL" "$tag"
-    printf '%s└──────────────────────────%s\n\n' "$RED" "$RESET"
-    printf 'Atualizar agora? [s/N]: '
+    printf '%s│%s Arquivo:    %s\n' "$RED" "$RESET" "$(resolve_self_path 2>/dev/null || printf '%s' "$0")"
+    printf '%s│%s Detalhes:   %s/tree/%s\n' "$RED" "$RESET" "$PROJECT_URL" "$tag"
+    printf '%s└───────────────────────%s\n\n' "$RED" "$RESET"
+
+    if version_gt "$latest" "$VERSION"; then
+        printf 'Baixar a v%s do GitHub e substituir a cópia instalada? [s/N]: ' "$latest"
+    elif version_gt "$VERSION" "$latest"; then
+        printf '%sSua cópia local (v%s) é mais nova que a última release (v%s).%s\n' "$CYAN" "$VERSION" "$latest" "$RESET"
+        printf 'Nada a fazer — a versão local será mantida.\n'
+        pause; return
+    else
+        printf 'Você já está na v%s.\n' "$VERSION"
+        printf 'Baixar e substituir a cópia instalada por esta versão exata (reinstalar)? [s/N]: '
+    fi
     IFS= read -r resp || { pause; return; }
     case "$resp" in
         s|S|y|Y) ;;
@@ -442,7 +449,7 @@ self_update() {
     if ! install_update "$tag" "$latest"; then
         pause; return
     fi
-    printf '\n%s✓ Atualizado para v%s.%s\n' "$GREEN" "$latest" "$RESET"
+    printf '\n%s✓ Cópia substituída por v%s.%s\n' "$GREEN" "$latest" "$RESET"
     printf 'Encerrando para aplicar a nova versão — execute "yt" novamente.\n'
     exit 0
 }
@@ -937,7 +944,7 @@ start_spotify_download() {
 
 MENU_LABELS=("Vídeo MP4" "Áudio MP3" "Playlist MP4" "Playlist MP3" "Escolher qualidade"
     "TikTok" "Abrir pasta de downloads" "Atualizar dependências" "Sobre"
-    "Usar cookies do navegador" "Verificar atualização do yt" "Spotify (playlist MP3)"
+    "Usar cookies do navegador" "Atualizar do GitHub" "Spotify (playlist MP3)"
     "Fila Spotify: Adicionar link" "Fila Spotify: Baixar tudo" "Sair")
 MENU_CODES=(1 2 3 4 5 6 7 8 9 10 11 12 13 14 0)
 
