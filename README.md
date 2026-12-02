@@ -225,7 +225,9 @@ Para MP4, o programa prefere vídeo MP4 e áudio M4A. Quando necessário, o `ffm
 
 ## Atualização
 
-Execute novamente o instalador da sua plataforma para atualizar o programa. A opção 8 do menu atualiza somente `yt-dlp` e `ffmpeg`; ela não dispara uma atualização completa do sistema.
+Use a opção **11 — Atualizar do GitHub** no menu: ela consulta a última tag do repositório, baixa o script daquela versão, valida o SHA-256 e a sintaxe e substitui o arquivo exato na pasta onde o programa está instalado. Se você já estiver na versão mais recente, a opção ainda permite baixar e substituir a cópia por essa versão exata (reinstalar), o que também serve para reparar uma instalação danificada.
+
+Também é possível executar novamente o instalador da sua plataforma para atualizar o programa. A opção 8 do menu atualiza somente `yt-dlp` e `ffmpeg`; ela não dispara uma atualização completa do sistema.
 
 ## Desenvolvimento e testes
 
