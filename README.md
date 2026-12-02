@@ -264,7 +264,7 @@ bash tools/release.sh 2.0.0 -m "feat: nova interface"
 bash tools/release.sh 1.3.5 --dry-run
 ```
 
-O script recusa rodar com alterações não commitadas, fora da branch `main` ou com uma tag já existente. Ele também sobe a versão em `yt`, `yt.ps1`, `install.sh`, `install.ps1`, README, docs e testes, recalcula o `checksums.sha256`, valida a sintaxe, roda os testes, cria a tag `vX.Y.Z`, envia `main` + tag e confere se os checksums publicados no GitHub batem com os locais. Opções úteis: `-SkipTests`, `-SkipPush`, `-SkipVerify` e `-Force` (ou `--skip-tests`, `--skip-push`, `--skip-verify`, `--force`).
+O script sobe a versão em `yt`, `yt.ps1`, `install.sh`, `install.ps1`, README, docs e testes, recalcula o `checksums.sha256`, valida a sintaxe, roda os testes, cria a tag `vX.Y.Z`, envia `main` + tag e confere se os checksums publicados no GitHub batem com os locais. Se houver alterações não commitadas, ele lista o que vai entrar e pede confirmação antes de incluí-las no commit de release. Ele também avisa (e pede `-Force`) se você não estiver na branch `main` ou se a tag já existir. Opções úteis: `-SkipTests`, `-SkipPush`, `-SkipVerify` e `-Force` (ou `--skip-tests`, `--skip-push`, `--skip-verify`, `--force`).
 
 Depois da release, os usuários recebem a nova versão pela opção **11 — Atualizar do GitHub** do próprio programa.
 

@@ -132,7 +132,7 @@ Write-Host ''
 if ($DryRun) {
     Write-Host 'Modo -DryRun: nenhuma alteracao sera feita.' -ForegroundColor Yellow
     if ($dirty -and -not $Force) {
-        Write-Host '  AVISO: ha alteracoes nao commitadas; a release real exigiria -Force ou um commit antes.' -ForegroundColor Yellow
+        Write-Host '  AVISO: ha alteracoes nao commitadas; a release real pediria confirmacao para inclui-las.' -ForegroundColor Yellow
     }
     if ($branch -ne 'main' -and -not $Force) {
         Write-Host "  AVISO: branch atual e '$branch'; a release real exigiria -Force." -ForegroundColor Yellow
@@ -148,8 +148,15 @@ if ($DryRun) {
     exit 0
 }
 
-if ($dirty -and -not $Force) {
-    throw "Ha alteracoes nao commitadas. Faça commit/stash antes ou use -Force.`n$($dirty -join "`n")"
+if ($dirty) {
+    Write-Host 'Alteracoes nao commitadas que entrarao no commit de release:' -ForegroundColor Yellow
+    foreach ($line in $dirty) { Write-Host "  $line" -ForegroundColor DarkGray }
+    if (-not $Force) {
+        $resp = Read-Host 'Continuar e incluir essas alteracoes no commit? [s/N]'
+        if ($resp -notmatch '^[sSyY]$') {
+            throw 'Release cancelada. Faça commit antes ou use -Force.'
+        }
+    }
 }
 if ($branch -ne 'main' -and -not $Force) {
     throw "Branch atual '$branch' nao e 'main'. Use -Force para continuar mesmo assim."

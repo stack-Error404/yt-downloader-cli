@@ -85,7 +85,7 @@ printf '\nRelease: v%s -> v%s\nBranch : %s\nMensagem: %s\n\n' "$current" "$new_v
 if ((dry_run)); then
     printf '\033[33mModo --dry-run: nenhuma alteracao sera feita.\033[0m\n'
     if [[ -n $dirty ]] && ((!force)); then
-        printf '  \033[33mAVISO: ha alteracoes nao commitadas; a release real exigiria --force ou um commit antes.\033[0m\n'
+        printf '  \033[33mAVISO: ha alteracoes nao commitadas; a release real pediria confirmacao para inclui-las.\033[0m\n'
     fi
     if [[ $branch != 'main' ]] && ((!force)); then
         printf '  \033[33mAVISO: branch atual e %s; a release real exigiria --force.\033[0m\n' "$branch"
@@ -101,9 +101,15 @@ if ((dry_run)); then
     exit 0
 fi
 
-if [[ -n $dirty ]] && ((!force)); then
-    printf 'Erro: ha alteracoes nao commitadas. Faça commit/stash antes ou use --force:\n%s\n' "$dirty" >&2
-    exit 1
+if [[ -n $dirty ]]; then
+    printf '\033[33mAlteracoes nao commitadas que entrarao no commit de release:\033[0m\n'
+    printf '%s\n' "$dirty" | sed 's/^/  /'
+    if ((!force)); then
+        printf 'Continuar e incluir essas alteracoes no commit? [s/N] '
+        read -r resp || resp=''
+        resp=${resp%$'\r'}
+        [[ $resp =~ ^[sSyY]$ ]] || die 'release cancelada. Faça commit antes ou use --force'
+    fi
 fi
 if [[ $branch != 'main' ]] && ((!force)); then
     die "branch atual '$branch' nao e 'main' (use --force)"
