@@ -39,7 +39,7 @@ chmod +x "$fake_bin/yt-dlp" "$fake_bin/ffmpeg"
 
 log="$tmp_dir/yt-dlp.log"
 menu_output="$tmp_dir/menu.out"
-printf '12\nhttps://example.com/spotify/playlist/123\n13\n14\n0\n' |
+printf '6\nhttps://www.tiktok.com/@teste/video/123\n0\n' |
     PATH="$fake_bin:$PATH" YT_DLP_LOG="$log" NO_COLOR=1 \
     "$project_dir/yt" --download-dir "$tmp_dir/100% pronto" > "$menu_output"
 grep -Fxq -- '--remux-video' "$log" || fail 'TikTok sem remux'
@@ -104,7 +104,7 @@ for expected in 'ERROR-404' 'ERROR404 // MEDIA CONSOLE' '[ v1.3.0 ]' 'status: on
     [[ "$plain" == *"$expected"* ]] || fail "visual do menu sem: $expected"
 done
 [[ $(grep -Fc $'\033[48;2;93;255;56m' <<<"$full") -eq 1 ]] || fail 'deve haver exatamente uma linha selecionada'
-grep -F $'\033[48;2;93;255;56m' <<<"$full" | strip_ansi | grep -Fq '07  Usar cookies do navegador' || fail 'linha selecionada errada'
+grep -F $'\033[48;2;93;255;56m' <<<"$full" | strip_ansi | grep -Fq '07  Abrir pasta de downloads' || fail 'linha selecionada errada'
 [[ $(wc -l <<<"$full") -eq 37 ]] || fail 'quadro completo deveria ter 37 linhas'
 [[ $(YT_PREVIEW=80x32 "$project_dir/yt" | wc -l) -eq 32 ]] || fail 'quadro compacto deveria ter 32 linhas'
 [[ $(YT_PREVIEW=80x34 "$project_dir/yt" | wc -l) -eq 32 ]] || fail 'quadro em 34 linhas deveria usar o cabeçalho pequeno (32 linhas)'
