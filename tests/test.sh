@@ -106,15 +106,16 @@ done
 [[ $(grep -Fc $'\033[48;2;93;255;56m' <<<"$full") -eq 1 ]] || fail 'deve haver exatamente uma linha selecionada'
 grep -F $'\033[48;2;93;255;56m' <<<"$full" | strip_ansi | grep -Fq '07  Usar cookies do navegador' || fail 'linha selecionada errada'
 [[ $(wc -l <<<"$full") -eq 37 ]] || fail 'quadro completo deveria ter 37 linhas'
-[[ $(YT_PREVIEW=80x30 "$project_dir/yt" | wc -l) -eq 30 ]] || fail 'quadro compacto deveria ter 30 linhas'
-[[ $(YT_PREVIEW=70x24 "$project_dir/yt" | wc -l) -eq 24 ]] || fail 'quadro mínimo deveria ter 24 linhas'
+[[ $(YT_PREVIEW=80x32 "$project_dir/yt" | wc -l) -eq 32 ]] || fail 'quadro compacto deveria ter 32 linhas'
+[[ $(YT_PREVIEW=80x34 "$project_dir/yt" | wc -l) -eq 32 ]] || fail 'quadro em 34 linhas deveria usar o cabeçalho pequeno (32 linhas)'
+[[ $(YT_PREVIEW=70x26 "$project_dir/yt" | wc -l) -eq 26 ]] || fail 'quadro mínimo deveria ter 26 linhas'
 if YT_PREVIEW=40x10 "$project_dir/yt" >/dev/null 2>&1; then fail 'janela pequena deveria ser recusada'; fi
 pass 'visual do menu (moldura, banner e seleção)'
 
 if command -v python3 >/dev/null 2>&1; then
     python3 - "$project_dir/yt" <<'PY' || fail 'moldura desalinhada'
 import os, re, subprocess, sys
-for size in ('100x40', '80x30', '70x24', '60x40'):
+for size in ('100x40', '80x32', '70x26', '60x40'):
     out = subprocess.run([sys.argv[1]], env=dict(os.environ, YT_PREVIEW=size, LC_ALL='C.UTF-8'),
                          capture_output=True, text=True, check=True).stdout.splitlines()
     widths = {len(re.sub(r'\x1b\[[0-9;]*m', '', line)) for line in out}

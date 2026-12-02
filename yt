@@ -1033,8 +1033,8 @@ build_frame() {
     UI_W=76
     ((COLS - 2 < UI_W)) && UI_W=$((COLS - 2))
     ((UI_W < 44)) && return 1
-    if ((UI_W >= 66 && ROWS >= 34)); then header=11
-    elif ((UI_W >= 66 && ROWS >= 29)); then header=6
+    if ((UI_W >= 66 && ROWS >= 22 + ${#MENU_CODES[@]})); then header=11
+    elif ((UI_W >= 66 && ROWS >= 17 + ${#MENU_CODES[@]})); then header=6
     fi
     n=${#MENU_CODES[@]}
     total=$((11 + n + header))
