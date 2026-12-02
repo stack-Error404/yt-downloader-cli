@@ -1,3 +1,4 @@
 yt text eol=lf
 *.sh text eol=lf
 yt.ps1 text eol=lf
+checksums.sha256 text eol=lf

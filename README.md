@@ -246,6 +246,28 @@ No Windows:
 
 O GitHub Actions executa testes Bash no Ubuntu e valida a sintaxe e os argumentos PowerShell no Windows.
 
+## Publicando uma nova versão
+
+Quem mantém o projeto tem um script de release que faz o fluxo completo (versão, checksums, testes, commit, tag e verificação da release publicada):
+
+```powershell
+pwsh tools/release.ps1          # sobe o patch automaticamente
+pwsh tools/release.ps1 2.0.0 -Message "feat: nova interface"
+pwsh tools/release.ps1 1.3.5 -DryRun
+```
+
+No Windows também vale o atalho `tools\release.cmd` (mesmas opções).
+
+```bash
+bash tools/release.sh           # equivalente no Linux/macOS/Termux
+bash tools/release.sh 2.0.0 -m "feat: nova interface"
+bash tools/release.sh 1.3.5 --dry-run
+```
+
+O script recusa rodar com alterações não commitadas, fora da branch `main` ou com uma tag já existente. Ele também sobe a versão em `yt`, `yt.ps1`, `install.sh`, `install.ps1`, README, docs e testes, recalcula o `checksums.sha256`, valida a sintaxe, roda os testes, cria a tag `vX.Y.Z`, envia `main` + tag e confere se os checksums publicados no GitHub batem com os locais. Opções úteis: `-SkipTests`, `-SkipPush`, `-SkipVerify` e `-Force` (ou `--skip-tests`, `--skip-push`, `--skip-verify`, `--force`).
+
+Depois da release, os usuários recebem a nova versão pela opção **11 — Atualizar do GitHub** do próprio programa.
+
 ## Uso responsável
 
 Baixe apenas conteúdo que você tem autorização para salvar. Alguns conteúdos exigem autenticação, possuem restrições regionais ou não permitem download.
