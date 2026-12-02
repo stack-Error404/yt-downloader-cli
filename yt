@@ -1,0 +1,1241 @@
+#!/usr/bin/env bash
+# Error404 // Media Console
+set -u
+
+VERSION="1.3.0"
+AUTHOR="Error404"
+PROJECT_URL="https://github.com/stack-Error404/yt-downloader-cli"
+GITHUB_API_TAGS="https://api.github.com/repos/stack-Error404/yt-downloader-cli/tags?per_page=100"
+GITHUB_RAW="https://raw.githubusercontent.com/stack-Error404/yt-downloader-cli"
+if [[ -z "${HOME:-}" ]]; then
+    printf 'Erro: a variável HOME não está definida.\n' >&2
+    exit 1
+fi
+
+STATE_DIR="$HOME/.local/share/error404-media-console"
+SPOTIFY_QUEUE=()
+MIN_VERSION_FILE="$STATE_DIR/min-version"
+
+# Compara versões "X.Y.Z" (sem sufixos). Retorna 0 (verdadeiro) se $1 > $2.
+version_gt() {
+    local a=$1 b=$2
+    local -a av bv
+    IFS=. read -r -a av <<<"$a"
+    IFS=. read -r -a bv <<<"$b"
+    local i x y
+    for ((i = 0; i < 3; i++)); do
+        x=${av[i]:-0}; y=${bv[i]:-0}
+        [[ "$x" =~ ^[0-9]+$ ]] || x=0
+        [[ "$y" =~ ^[0-9]+$ ]] || y=0
+        if ((10#$x > 10#$y)); then return 0; fi
+        if ((10#$x < 10#$y)); then return 1; fi
+    done
+    return 1
+}
+
+# Bloqueia a execução se uma atualização já confirmada tornou esta cópia obsoleta.
+# É uma checagem local (sem rede), então nunca falha por indisponibilidade de internet.
+enforce_min_version() {
+    [[ -f "$MIN_VERSION_FILE" ]] || return 0
+    local min
+    min=$(<"$MIN_VERSION_FILE")
+    min=${min//[$' \t\r\n']/}
+    [[ -n "$min" ]] || return 0
+    if version_gt "$min" "$VERSION"; then
+        printf 'Esta cópia (v%s) foi substituída por uma atualização já confirmada (v%s ou mais recente).\n' "$VERSION" "$min" >&2
+        printf 'Abra um novo terminal (o PATH já deve apontar para a versão nova) ou reinstale com install.sh.\n' >&2
+        exit 1
+    fi
+}
+enforce_min_version
+
+default_download_dir="$HOME/Downloads/YouTube"
+if [[ -n "${TERMUX_VERSION:-}" && -d "$HOME/storage/downloads" ]]; then
+    default_download_dir="$HOME/storage/downloads/Error404"
+fi
+DOWNLOAD_DIR="${YT_DOWNLOAD_DIR:-$default_download_dir}"
+
+usage() {
+    cat <<EOF
+Error404 // Media Console v$VERSION
+
+Uso: yt [opções]
+
+Opções:
+  -h, --help                 Mostra esta ajuda
+  -v, --version              Mostra a versão
+  -d, --download-dir PASTA   Usa outra pasta nesta execução
+  --cookies-from-browser B   Lê cookies do navegador B (ex.: firefox)
+  --spotify-list URL         Lista as faixas de uma playlist/álbum/faixa do Spotify
+
+Sem opções, abre o menu interativo.
+EOF
+}
+
+while (($#)); do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        -v|--version) printf 'yt %s\n' "$VERSION"; exit 0 ;;
+        -d|--download-dir)
+            if (($# < 2)) || [[ -z "$2" || "$2" == -* ]]; then
+                printf 'Erro: %s exige uma pasta.\n' "$1" >&2
+                exit 2
+            fi
+            DOWNLOAD_DIR=$2
+            shift 2
+            ;;
+        --download-dir=*)
+            DOWNLOAD_DIR=${1#*=}
+            [[ -n "$DOWNLOAD_DIR" && "$DOWNLOAD_DIR" != -* ]] || { printf 'Erro: --download-dir exige uma pasta válida.\n' >&2; exit 2; }
+            shift
+            ;;
+        --cookies-from-browser)
+            if (($# < 2)) || [[ -z "$2" || "$2" == -* ]]; then
+                printf 'Erro: --cookies-from-browser exige um navegador.\n' >&2
+                exit 2
+            fi
+            COOKIES_FROM_BROWSER=$2
+            shift 2
+            ;;
+        --cookies-from-browser=*)
+            COOKIES_FROM_BROWSER=${1#*=}
+            [[ -n "$COOKIES_FROM_BROWSER" && "$COOKIES_FROM_BROWSER" != -* ]] || { printf 'Erro: --cookies-from-browser exige um navegador válido.\n' >&2; exit 2; }
+            shift
+            ;;
+        --spotify-list)
+            if (($# < 2)) || [[ -z "$2" || "$2" == -* ]]; then
+                printf 'Erro: --spotify-list exige uma URL do Spotify.\n' >&2
+                exit 2
+            fi
+            show_spotify_list "$2"
+            exit $?
+            ;;
+        --spotify-list=*)
+            show_spotify_list "${1#*=}"
+            exit $?
+            ;;
+        --) shift; break ;;
+        *) printf 'Erro: argumento desconhecido: %s\n' "$1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+if (($#)); then
+    printf 'Erro: argumentos posicionais não são aceitos: %s\n' "$*" >&2
+    exit 2
+fi
+
+# O yt-dlp interpreta % em templates. Duplicá-lo preserva % literal na pasta.
+OUTPUT_DIR=${DOWNLOAD_DIR//%/%%}
+COOKIES_ARGS=()
+if [[ -n "${COOKIES_FROM_BROWSER:-}" ]]; then
+    COOKIES_ARGS=(--cookies-from-browser "$COOKIES_FROM_BROWSER")
+fi
+
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+    CYAN=$'\033[38;2;94;231;255m'; GREEN=$'\033[38;2;93;255;56m'
+    RED=$'\033[38;2;255;45;70m'
+    BG=$'\033[48;2;0;0;0m'; BOLD=$'\033[1m'; RESET=$'\033[0m'
+else
+    CYAN=''; GREEN=''; RED=''; BG=''; BOLD=''; RESET=''
+fi
+
+screen() {
+    if [[ -t 1 ]]; then printf '%s\033[2J\033[H' "$BG"; fi
+}
+restore_terminal() {
+    if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then printf '\033[0m\033[?25h'; fi
+}
+trap restore_terminal EXIT
+pause() { printf '\nPressione ENTER para voltar ao menu...'; IFS= read -r _ || exit 0; }
+
+check_dependencies() {
+    local missing=()
+    command -v yt-dlp >/dev/null 2>&1 || missing+=(yt-dlp)
+    command -v ffmpeg >/dev/null 2>&1 || missing+=(ffmpeg)
+    if ((${#missing[@]})); then
+        printf '%sDependências ausentes: %s%s\n' "$RED" "${missing[*]}" "$RESET" >&2
+        if [[ -n "${TERMUX_VERSION:-}" ]]; then
+            printf 'Instale com: pkg install python-yt-dlp ffmpeg\n' >&2
+        elif command -v pacman >/dev/null 2>&1; then
+            printf 'Instale com: sudo pacman -S --needed yt-dlp ffmpeg\n' >&2
+        else
+            printf 'Instale yt-dlp e ffmpeg pelo gerenciador da sua distribuição.\n' >&2
+        fi
+        exit 1
+    fi
+    if ! mkdir -p -- "$DOWNLOAD_DIR"; then
+        printf '%sNão foi possível criar a pasta: %s%s\n' "$RED" "$DOWNLOAD_DIR" "$RESET" >&2
+        exit 1
+    fi
+}
+
+ask_url() {
+    printf 'Cole o link: '
+    IFS= read -r URL || return 1
+    [[ -n "${URL//[[:space:]]/}" ]] || { printf 'Link vazio.\n'; return 1; }
+}
+
+detect_platform() {
+    local url=${1,,} host
+    host=${url#*://}
+    host=${host%%/*}
+    host=${host##*@}
+    host=${host%%:*}
+    case "$host" in
+        youtube.com|www.youtube.com|m.youtube.com|youtu.be) printf 'YouTube' ;;
+        tiktok.com|www.tiktok.com|vm.tiktok.com) printf 'TikTok' ;;
+        instagram.com|www.instagram.com) printf 'Instagram' ;;
+        facebook.com|www.facebook.com|m.facebook.com|fb.watch|www.facebook.watch) printf 'Facebook' ;;
+        twitter.com|www.twitter.com|x.com|www.x.com) printf 'X/Twitter' ;;
+        *) printf 'yt-dlp (detecção automática)' ;;
+    esac
+}
+
+open_folder() {
+    if command -v termux-open >/dev/null 2>&1; then
+        termux-open "$DOWNLOAD_DIR" >/dev/null 2>&1 &
+    elif command -v xdg-open >/dev/null 2>&1; then
+        xdg-open "$DOWNLOAD_DIR" >/dev/null 2>&1 &
+    else
+        printf 'Pasta: %s\n' "$DOWNLOAD_DIR"
+        return 1
+    fi
+}
+
+after_download() {
+    local status=$1 choice
+    if ((status == 0)); then
+        printf '\n%s✓ Download concluído. Arquivos em: %s%s\n' "$GREEN" "$DOWNLOAD_DIR" "$RESET"
+    else
+        printf '\n%s✗ O download não foi concluído (código %s).%s\n' "$RED" "$status" "$RESET"
+        printf '%sSe o site exigir login ou o conteúdo for privado, escolha a opção 10 no menu para usar os cookies do navegador.%s\n' "$CYAN" "$RESET"
+    fi
+    while true; do
+        printf '\n[1] Abrir pasta  [2] Voltar ao menu  [0] Sair\nEscolha: '
+        IFS= read -r choice || exit 0
+        case "$choice" in
+            1) open_folder ;;
+            2|'') return ;;
+            0) exit 0 ;;
+            *) printf 'Opção inválida.\n' ;;
+        esac
+    done
+}
+
+configure_browser_cookies() {
+    local choice browser
+    screen
+    printf '%s%sUsar cookies do navegador%s\n\n' "$RED" "$BOLD" "$RESET"
+    printf 'Use esta opção se o site pedir login ou indicar que o conteúdo é privado.\n'
+    printf 'Feche o navegador escolhido antes de continuar.\n\n'
+    printf '[1] Firefox  [2] Chrome  [3] Edge  [4] Brave  [0] Cancelar\nEscolha: '
+    IFS= read -r choice || return
+    case "$choice" in
+        1) browser=firefox ;;
+        2) browser=chrome ;;
+        3) browser=edge ;;
+        4) browser=brave ;;
+        0|'') return ;;
+        *) printf 'Opção inválida.\n'; pause; return ;;
+    esac
+    COOKIES_FROM_BROWSER=$browser
+    COOKIES_ARGS=(--cookies-from-browser "$browser")
+    printf '\nCookies configurados para: %s\n' "$browser"
+    printf 'Os próximos downloads desta sessão usarão essa conta.\n'
+    pause
+}
+
+download() {
+    local mode=$1 playlist=$2 status=0
+    local -a args=(--ignore-config --embed-metadata)
+    screen
+    printf '%s%s%s%s\n\n' "$RED" "$BOLD" "$mode" "$RESET"
+    if ! ask_url; then pause; return; fi
+    local platform
+    platform=$(detect_platform "$URL")
+    if [[ "$playlist" == yes ]]; then
+        args+=(--yes-playlist -o "$OUTPUT_DIR/%(playlist_title,playlist_id|Playlist)s/%(playlist_index|0)02d - %(title)s [%(id)s].%(ext)s")
+    else
+        args+=(--no-playlist -o "$OUTPUT_DIR/%(title)s [%(id)s].%(ext)s")
+    fi
+    if [[ "$mode" == MP3 ]]; then
+        args+=(-x --audio-format mp3 --audio-quality 0 --embed-thumbnail)
+    else
+        # Prefere MP4/M4A e apenas remuxa o contêiner, sem recodificar o vídeo.
+        args+=(-f 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b' --merge-output-format mp4 --remux-video mp4)
+    fi
+    printf '\n%s — iniciando...\n\n' "$platform"
+    yt-dlp "${COOKIES_ARGS[@]}" "${args[@]}" -- "$URL" || status=$?
+    after_download "$status"
+}
+
+download_tiktok() {
+    local status=0
+    screen
+    printf '%s%sTikTok (vídeo individual)%s\n\n' "$RED" "$BOLD" "$RESET"
+    if ! ask_url; then pause; return; fi
+    printf '\nIniciando...\n\n'
+    yt-dlp "${COOKIES_ARGS[@]}" --ignore-config --no-playlist --embed-metadata \
+        -f 'bv*+ba/b' --merge-output-format mp4 --remux-video mp4 \
+        -o "$OUTPUT_DIR/TikTok/%(uploader,channel|TikTok)s - %(title)s [%(id)s].%(ext)s" \
+        -- "$URL" || status=$?
+    after_download "$status"
+}
+
+choose_quality() {
+    local video audio selector status=0
+    screen
+    printf '%s%sEscolher qualidade (vídeo individual MP4)%s\n\n' "$RED" "$BOLD" "$RESET"
+    if ! ask_url; then pause; return; fi
+    printf '\nBuscando formatos disponíveis...\n\n'
+    if ! yt-dlp "${COOKIES_ARGS[@]}" --ignore-config --no-playlist -F -- "$URL"; then
+        printf '%sFalha ao buscar formatos.%s\n' "$RED" "$RESET"
+        pause; return
+    fi
+    printf '\nCódigo do formato de vídeo: '
+    IFS= read -r video || return
+    if [[ ! "$video" =~ ^[[:alnum:]_.-]+$ ]]; then
+        printf 'Código de vídeo inválido.\n'; pause; return
+    fi
+    printf 'Código do formato de áudio (ENTER = automático): '
+    IFS= read -r audio || return
+    if [[ -n "$audio" && ! "$audio" =~ ^[[:alnum:]_.-]+$ ]]; then
+        printf 'Código de áudio inválido.\n'; pause; return
+    fi
+    if [[ -n "$audio" ]]; then selector="$video+$audio"; else selector="$video+bestaudio/$video"; fi
+    yt-dlp "${COOKIES_ARGS[@]}" --ignore-config --no-playlist -f "$selector" --merge-output-format mp4 --remux-video mp4 \
+        --embed-metadata -o "$OUTPUT_DIR/%(title)s [%(id)s].%(ext)s" -- "$URL" || status=$?
+    after_download "$status"
+}
+
+about() {
+    screen
+    printf '%s%s[ ERROR404 // MEDIA CONSOLE ]  v%s%s\n\n' "$RED" "$BOLD" "$VERSION" "$RESET"
+    printf 'Criado por %s\n' "$AUTHOR"
+    printf 'Projeto: %s\n' "$PROJECT_URL"
+    printf 'YouTube, TikTok e outras plataformas reconhecidas pelo yt-dlp.\n'
+    printf 'Downloads: %s\n' "$DOWNLOAD_DIR"
+    printf 'Dependências: yt-dlp e ffmpeg.\n'
+    printf 'Use apenas conteúdo que você tem direito de baixar.\n'
+    pause
+}
+
+update_dependencies() {
+    screen
+    printf '%sAtualizar somente yt-dlp e ffmpeg%s\n\n' "$RED" "$RESET"
+    if [[ -n "${TERMUX_VERSION:-}" ]] && command -v pkg >/dev/null 2>&1; then
+        pkg install -y python-yt-dlp ffmpeg
+    elif command -v pacman >/dev/null 2>&1; then
+        sudo pacman -S --needed yt-dlp ffmpeg
+    else
+        printf 'Atualização automática disponível apenas no Arch/CachyOS e Termux.\n'
+    fi
+    pause
+}
+
+resolve_self_path() {
+    local src=${BASH_SOURCE[0]:-} dir
+    [[ -n "$src" ]] || return 1
+    dir=$(cd -- "$(dirname -- "$src")" 2>/dev/null && pwd -P) || return 1
+    [[ -f "$dir/$(basename -- "$src")" ]] || return 1
+    printf '%s/%s' "$dir" "$(basename -- "$src")"
+}
+
+# Baixa a tag $1 (versão $2), valida o SHA-256 e a sintaxe, e só então substitui
+# o script instalado. Nunca executa o conteúdo baixado antes dessa validação.
+install_update() {
+    local tag=$1 newv=$2 self_path base_url tmp checksum_tmp expected actual dir
+
+    self_path=$(resolve_self_path) || {
+        printf '%sNão foi possível localizar o arquivo do script para atualizar.%s\n' "$RED" "$RESET"
+        return 1
+    }
+    dir=$(dirname -- "$self_path")
+    if [[ ! -w "$self_path" || ! -w "$dir" ]]; then
+        printf '%sSem permissão de escrita em %s. Rode a atualização com o usuário dono da instalação.%s\n' "$RED" "$self_path" "$RESET"
+        return 1
+    fi
+    command -v curl >/dev/null 2>&1 || { printf '%scurl é necessário para atualizar.%s\n' "$RED" "$RESET"; return 1; }
+    command -v sha256sum >/dev/null 2>&1 || { printf '%ssha256sum é necessário para atualizar.%s\n' "$RED" "$RESET"; return 1; }
+
+    tmp=$(mktemp "$dir/.yt.update.XXXXXXXX") || return 1
+    checksum_tmp=$(mktemp "$dir/.yt.update-checksums.XXXXXXXX") || { rm -f -- "$tmp"; return 1; }
+    trap 'rm -f -- "$tmp" "$checksum_tmp"' RETURN
+
+    base_url="$GITHUB_RAW/$tag"
+    if ! curl -fL --retry 2 --max-time 20 --proto '=https' --tlsv1.2 "$base_url/yt" -o "$tmp" 2>/dev/null; then
+        printf '%sFalha ao baixar a nova versão (rede indisponível).%s\n' "$RED" "$RESET"
+        return 1
+    fi
+    if ! curl -fL --retry 2 --max-time 20 --proto '=https' --tlsv1.2 "$base_url/checksums.sha256" -o "$checksum_tmp" 2>/dev/null; then
+        printf '%sFalha ao baixar o checksum da nova versão.%s\n' "$RED" "$RESET"
+        return 1
+    fi
+    expected=$(awk '$2 == "yt" { print $1; exit }' "$checksum_tmp")
+    if [[ -z "$expected" ]]; then
+        printf '%sChecksum de yt não encontrado na versão remota.%s\n' "$RED" "$RESET"
+        return 1
+    fi
+    actual=$(sha256sum "$tmp"); actual=${actual%% *}
+    if [[ "$actual" != "$expected" ]]; then
+        printf '%sFalha de integridade: SHA-256 inesperado para a nova versão.%s\n' "$RED" "$RESET"
+        return 1
+    fi
+    if ! bash -n "$tmp"; then
+        printf '%sA nova versão baixada tem erro de sintaxe; atualização cancelada.%s\n' "$RED" "$RESET"
+        return 1
+    fi
+
+    chmod 755 "$tmp"
+    if ! mv -f -- "$tmp" "$self_path"; then
+        printf '%sFalha ao instalar a nova versão em %s.%s\n' "$RED" "$self_path" "$RESET"
+        return 1
+    fi
+    mkdir -p -- "$STATE_DIR" 2>/dev/null
+    printf '%s\n' "$newv" > "$STATE_DIR/min-version" 2>/dev/null
+    return 0
+}
+
+self_update() {
+    local tags_json tag latest resp
+    local -a candidate_tags=()
+    screen
+    printf '%s%sVerificar atualização do yt%s\n\n' "$RED" "$BOLD" "$RESET"
+    printf 'Consultando %s...\n' "$PROJECT_URL"
+    tags_json=$(curl -fsSL --retry 2 --max-time 10 --proto '=https' --tlsv1.2 \
+        -H 'Accept: application/vnd.github+json' "$GITHUB_API_TAGS" 2>/dev/null)
+    if [[ -z "$tags_json" ]]; then
+        printf '\n%sNão foi possível verificar atualizações agora (rede indisponível ou GitHub inacessível).%s\n' "$RED" "$RESET"
+        printf 'Tente novamente mais tarde; sua instalação atual (v%s) continua funcionando normalmente.\n' "$VERSION"
+        pause; return
+    fi
+    mapfile -t candidate_tags < <(printf '%s' "$tags_json" \
+        | grep -oE '"name"[[:space:]]*:[[:space:]]*"v[0-9]+\.[0-9]+\.[0-9]+"' \
+        | sed -E 's/.*"(v[0-9]+\.[0-9]+\.[0-9]+)"/\1/')
+    if ((${#candidate_tags[@]} == 0)); then
+        printf '\n%sNão foi possível encontrar tags de versão no GitHub.%s\n' "$RED" "$RESET"
+        pause; return
+    fi
+    tag=${candidate_tags[0]}
+    local t
+    for t in "${candidate_tags[@]}"; do
+        version_gt "${t#v}" "${tag#v}" && tag=$t
+    done
+    latest=${tag#v}
+    if ! version_gt "$latest" "$VERSION"; then
+        printf '\n%sVocê já está na versão mais recente (v%s).%s\n' "$GREEN" "$VERSION" "$RESET"
+        pause; return
+    fi
+
+    printf '\n%s%s┌── Nova versão disponível ──%s\n' "$RED" "$BOLD" "$RESET"
+    printf '%s│%s Instalada:  v%s\n' "$RED" "$RESET" "$VERSION"
+    printf '%s│%s Disponível: %sv%s%s\n' "$RED" "$RESET" "$GREEN" "$latest" "$RESET"
+    printf '%s│%s Detalhes: %s/tree/%s\n' "$RED" "$RESET" "$PROJECT_URL" "$tag"
+    printf '%s└──────────────────────────%s\n\n' "$RED" "$RESET"
+    printf 'Atualizar agora? [s/N]: '
+    IFS= read -r resp || { pause; return; }
+    case "$resp" in
+        s|S|y|Y) ;;
+        *) printf 'Atualização cancelada.\n'; pause; return ;;
+    esac
+
+    if ! install_update "$tag" "$latest"; then
+        pause; return
+    fi
+    printf '\n%s✓ Atualizado para v%s.%s\n' "$GREEN" "$latest" "$RESET"
+    printf 'Encerrando para aplicar a nova versão — execute "yt" novamente.\n'
+    exit 0
+}
+
+# ---------------------------------------------------------------------------
+# Interface do menu (visual ERROR-404): moldura, banner, barra de seleção.
+# Precisa de terminal com cores 24 bits e UTF-8; caso contrário, o menu
+# numerado simples é usado (também com NO_COLOR=1, sem TTY ou YT_MENU=simple).
+# ---------------------------------------------------------------------------
+shopt -s extglob
+ESC=$'\033'
+
+# --- Suporte a Spotify (MP3 com tags) ---
+
+spotify_parse_target() {
+    local url=$1
+    SPOTIFY_KIND=''
+    SPOTIFY_ID=''
+    if [[ "$url" =~ spotify\.com/(intl-[a-zA-Z_-]+/)?(playlist|album|track)/([a-zA-Z0-9]+) ]]; then
+        SPOTIFY_KIND="${BASH_REMATCH[2]}"
+        SPOTIFY_ID="${BASH_REMATCH[3]}"
+        return 0
+    fi
+    if [[ "$url" =~ spotify:(playlist|album|track):([a-zA-Z0-9]+) ]]; then
+        SPOTIFY_KIND="${BASH_REMATCH[1]}"
+        SPOTIFY_ID="${BASH_REMATCH[2]}"
+        return 0
+    fi
+    return 1
+}
+
+spotify_format_duration() {
+    local ms=$1 s m rem
+    s=$(( (ms + 500) / 1000 ))
+    m=$(( s / 60 ))
+    rem=$(( s % 60 ))
+    printf '%d:%02d' "$m" "$rem"
+}
+
+spotify_safe_filename() {
+    local name=$1
+    name="${name//[\/\\:*?\"<>|]/_}"
+    name=$(printf '%s' "$name" | tr -s ' ' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    ((${#name} > 100)) && name="${name:0:100}"
+    [[ -z "$name" ]] && name="sem-nome"
+    printf '%s' "$name"
+}
+
+# Obtém metadados via embed público (sem credenciais)
+# Imprime o nome da coleção na 1ª linha e as faixas nas linhas seguintes: artist \t title \t album \t duration_ms
+spotify_fetch_embed() {
+    local kind=$1 id=$2 url html json coll_name=''
+    url="https://open.spotify.com/embed/${kind}/${id}"
+    html=$(curl -sL -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' --max-time 20 "$url" 2>/dev/null) || return 1
+    if [[ ! "$html" =~ \<script\ id=\"__NEXT_DATA__\"\ type=\"application/json\"\>([^<]+)\</script\> ]]; then
+        return 1
+    fi
+    json="${BASH_REMATCH[1]}"
+
+    # Extrai o nome da playlist/álbum/faixa
+    if [[ "$json" =~ \"entity\":\{[^{}]*\"name\":\"([^\"]+)\" ]]; then
+        coll_name="${BASH_REMATCH[1]}"
+    elif [[ "$json" =~ \"title\":\"([^\"]+)\" ]]; then
+        coll_name="${BASH_REMATCH[1]}"
+    fi
+    [[ -z "$coll_name" ]] && coll_name="Spotify_${id}"
+    coll_name=$(printf '%b' "${coll_name//%/%%}")
+    printf '%s\n' "$coll_name"
+
+    if [[ "$kind" == "track" ]]; then
+        local title="$coll_name" artist='' duration=0
+        if [[ "$json" =~ \"artists\":\[\{[^{}]*\"name\":\"([^\"]+)\" ]]; then
+            artist="${BASH_REMATCH[1]}"
+        fi
+        if [[ "$json" =~ \"duration\":([0-9]+) ]]; then
+            duration="${BASH_REMATCH[1]}"
+        fi
+        artist=$(printf '%b' "${artist//%/%%}")
+        artist=$(printf '%s' "$artist" | sed 's/\xC2\xA0/ /g')
+        printf '%s\t%s\t%s\t%s\n' "$artist" "$title" "$coll_name" "$duration"
+        return 0
+    fi
+
+    # Parser simples do array trackList usando sed/awk
+    printf '%s\n' "$json" | sed -E 's/\{"id"/\n\{"id"/g' | while IFS= read -r item; do
+        [[ "$item" == *'"isPlayable":true'* ]] || [[ "$item" == *'"title":'* ]] || continue
+        local title='' subtitle='' duration=0
+        if [[ "$item" =~ \"title\":\"([^\"]+)\" ]]; then title="${BASH_REMATCH[1]}"; fi
+        if [[ "$item" =~ \"subtitle\":\"([^\"]+)\" ]]; then subtitle="${BASH_REMATCH[1]}"; fi
+        if [[ "$item" =~ \"duration\":([0-9]+) ]]; then duration="${BASH_REMATCH[1]}"; fi
+        [[ -z "$title" ]] && continue
+        # Decodifica escapes Unicode comuns (\u0026 -> &, etc.)
+        title=$(printf '%b' "${title//%/%%}")
+        subtitle=$(printf '%b' "${subtitle//%/%%}")
+        # Substitui NBSP (0xC2 0xA0) por espaço
+        subtitle=$(printf '%s' "$subtitle" | sed 's/\xC2\xA0/ /g')
+        printf '%s\t%s\t%s\t%s\n' "$subtitle" "$title" "$coll_name" "$duration"
+    done
+}
+
+# Obtém metadados via API oficial do Spotify (quando há credenciais configuradas)
+spotify_fetch_api() {
+    local kind=$1 id=$2 client_id=$3 client_secret=$4
+    local token_resp auth_header token
+    auth_header=$(printf '%s:%s' "$client_id" "$client_secret" | base64 | tr -d '\r\n')
+    token_resp=$(curl -s -X POST 'https://accounts.spotify.com/api/token' \
+        -H "Authorization: Basic ${auth_header}" \
+        -d 'grant_type=client_credentials' --max-time 20 2>/dev/null) || return 1
+    if [[ ! "$token_resp" =~ \"access_token\":\"([^\"]+)\" ]]; then
+        return 1
+    fi
+    token="${BASH_REMATCH[1]}"
+
+    local coll_name=''
+    if [[ "$kind" == "track" ]]; then
+        local track_json
+        track_json=$(curl -s -H "Authorization: Bearer $token" "https://api.spotify.com/v1/tracks/$id" --max-time 20 2>/dev/null) || return 1
+        local title='' artist='' album='' duration=0
+        if [[ "$track_json" =~ \"name\":\"([^\"]+)\" ]]; then title="${BASH_REMATCH[1]}"; fi
+        if [[ "$track_json" =~ \"artists\":\[\{[^{}]*\"name\":\"([^\"]+)\" ]]; then artist="${BASH_REMATCH[1]}"; fi
+        if [[ "$track_json" =~ \"album\":\{[^{}]*\"name\":\"([^\"]+)\" ]]; then album="${BASH_REMATCH[1]}"; fi
+        if [[ "$track_json" =~ \"duration_ms\":([0-9]+) ]]; then duration="${BASH_REMATCH[1]}"; fi
+        title=$(printf '%b' "${title//%/%%}")
+        artist=$(printf '%b' "${artist//%/%%}")
+        album=$(printf '%b' "${album//%/%%}")
+        printf '%s\n' "$title"
+        printf '%s\t%s\t%s\t%s\n' "$artist" "$title" "$album" "$duration"
+        return 0
+    fi
+
+    local url
+    if [[ "$kind" == "album" ]]; then
+        local album_json
+        album_json=$(curl -s -H "Authorization: Bearer $token" "https://api.spotify.com/v1/albums/$id" --max-time 20 2>/dev/null) || return 1
+        if [[ "$album_json" =~ \"name\":\"([^\"]+)\" ]]; then coll_name="${BASH_REMATCH[1]}"; fi
+        coll_name=$(printf '%b' "${coll_name//%/%%}")
+        url="https://api.spotify.com/v1/albums/$id/tracks?limit=50&offset=0"
+    else
+        local pl_json
+        pl_json=$(curl -s -H "Authorization: Bearer $token" "https://api.spotify.com/v1/playlists/$id?fields=name" --max-time 20 2>/dev/null) || return 1
+        if [[ "$pl_json" =~ \"name\":\"([^\"]+)\" ]]; then coll_name="${BASH_REMATCH[1]}"; fi
+        coll_name=$(printf '%b' "${coll_name//%/%%}")
+        url="https://api.spotify.com/v1/playlists/$id/tracks?limit=100&offset=0"
+    fi
+    [[ -z "$coll_name" ]] && coll_name="Spotify_${id}"
+    printf '%s\n' "$coll_name"
+
+    while [[ -n "$url" ]]; do
+        local page_json
+        page_json=$(curl -s -H "Authorization: Bearer $token" "$url" --max-time 30 2>/dev/null) || break
+        printf '%s\n' "$page_json" | sed -E 's/\{"artists"/\n\{"artists"/g' | while IFS= read -r item; do
+            [[ "$item" == *'"name":'* ]] || continue
+            local t='' a='' dur=0
+            if [[ "$item" =~ \"name\":\"([^\"]+)\" ]]; then t="${BASH_REMATCH[1]}"; fi
+            if [[ "$item" =~ \"artists\":\[\{[^{}]*\"name\":\"([^\"]+)\" ]]; then a="${BASH_REMATCH[1]}"; fi
+            if [[ "$item" =~ \"duration_ms\":([0-9]+) ]]; then dur="${BASH_REMATCH[1]}"; fi
+            [[ -z "$t" ]] && continue
+            t=$(printf '%b' "${t//%/%%}")
+            a=$(printf '%b' "${a//%/%%}")
+            printf '%s\t%s\t%s\t%s\n' "$a" "$t" "$coll_name" "$dur"
+        done
+        if [[ "$page_json" =~ \"next\":\"(https:[^\"]+)\" ]]; then
+            url="${BASH_REMATCH[1]}"
+        else
+            url=''
+        fi
+    done
+}
+
+spotify_get_tracks() {
+    local kind=$1 id=$2
+    if [[ -n "${SPOTIFY_CLIENT_ID:-}" && -n "${SPOTIFY_CLIENT_SECRET:-}" ]]; then
+        local api_out
+        if api_out=$(spotify_fetch_api "$kind" "$id" "$SPOTIFY_CLIENT_ID" "$SPOTIFY_CLIENT_SECRET") && [[ -n "$api_out" ]]; then
+            printf '%s\n' "$api_out"
+            return 0
+        fi
+        printf '%sAPI do Spotify indisponível; usando a página pública.%s\n' "$YELLOW" "$RESET" >&2
+    fi
+    spotify_fetch_embed "$kind" "$id"
+}
+
+show_spotify_list() {
+    local url=$1
+    if ! spotify_parse_target "$url"; then
+        printf 'Link do Spotify inválido. Use um link de playlist, álbum ou faixa.\n' >&2
+        return 2
+    fi
+    local raw_data
+    raw_data=$(spotify_get_tracks "$SPOTIFY_KIND" "$SPOTIFY_ID")
+    if [[ -z "$raw_data" ]]; then
+        printf 'Nenhuma faixa encontrada.\n' >&2
+        return 2
+    fi
+    local coll_name=''
+    IFS= read -r coll_name <<< "$raw_data"
+    local track_lines="${raw_data#*$'\n'}"
+    if [[ -z "$track_lines" || "$track_lines" == "$coll_name" ]]; then
+        printf 'Nenhuma faixa encontrada.\n' >&2
+        return 2
+    fi
+    printf '%s%s%s\n' "$RED" "$coll_name" "$RESET"
+    local idx=0 artist title album dur dur_str
+    while IFS=$'\t' read -r artist title album dur; do
+        [[ -z "$title" ]] && continue
+        ((idx++))
+        dur_str=$(spotify_format_duration "$dur")
+        printf '%02d  %s - %s  (%s)\n' "$idx" "$artist" "$title" "$dur_str"
+    done <<< "$track_lines"
+    if ((idx == 0)); then
+        printf 'Nenhuma faixa encontrada.\n' >&2
+        return 2
+    fi
+    return 0
+}
+
+find_youtube_match() {
+    local artist=$1 title=$2 dur_ms=$3
+    local query="ytsearch5:${artist} - ${title}"
+    local target_sec=$(( dur_ms / 1000 ))
+    local lines
+    lines=$(yt-dlp --ignore-config --no-warnings --skip-download --print "%(id)s	%(title)s	%(duration)s" "$query" 2>/dev/null) || return 1
+    local best_id='' best_diff=999999
+    local vid _vtitle vdur diff
+    while IFS=$'\t' read -r vid _vtitle vdur; do
+        [[ -z "$vid" || -z "$vdur" ]] && continue
+        vdur=${vdur%.*}
+        diff=$(( vdur > target_sec ? vdur - target_sec : target_sec - vdur ))
+        if (( diff < best_diff )); then
+            best_diff=$diff
+            best_id=$vid
+        fi
+    done <<< "$lines"
+    [[ -z "$best_id" ]] && return 1
+    if (( best_diff > 60 )); then
+        printf '  %saviso: melhor resultado tem %ds de diferença%s\n' "$YELLOW" "$best_diff" "$RESET" >&2
+    fi
+    printf '%s' "$best_id"
+    return 0
+}
+
+save_spotify_track() {
+    local idx=$1 artist=$2 title=$3 album=$4 vid=$5 dest_dir=$6
+    local safe_artist safe_title file_name final_path temp_dir temp_mp3
+    safe_artist=$(spotify_safe_filename "$artist")
+    safe_title=$(spotify_safe_filename "$title")
+    printf -v file_name '%02d - %s - %s.mp3' "$idx" "$safe_artist" "$safe_title"
+    final_path="${dest_dir}/${file_name}"
+    if [[ -f "$final_path" ]]; then
+        printf '  %sjá existe, pulando%s\n' "$C_DIM" "$RESET" >&2
+        printf 'skipped'
+        return 0
+    fi
+    temp_dir=$(mktemp -d 2>/dev/null || mktemp -d -t 'yt-spotify')
+    local temp_pattern="${temp_dir}/audio.%(ext)s"
+    if ! yt-dlp --ignore-config --no-playlist --no-warnings --no-progress -f 'bestaudio/best' -x --audio-format mp3 --audio-quality 0 -o "$temp_pattern" "https://www.youtube.com/watch?v=${vid}" >/dev/null 2>&1; then
+        rm -rf "$temp_dir"
+        printf 'failed'
+        return 1
+    fi
+    temp_mp3="${temp_dir}/audio.mp3"
+    if [[ ! -f "$temp_mp3" ]]; then
+        rm -rf "$temp_dir"
+        printf 'failed'
+        return 1
+    fi
+    ffmpeg -y -loglevel error -i "$temp_mp3" -c copy -metadata "title=${title}" -metadata "artist=${artist}" -metadata "album=${album}" -metadata "track=${idx}" "$final_path" >/dev/null 2>&1
+    rm -rf "$temp_dir"
+    if [[ -f "$final_path" ]]; then
+        printf 'ok'
+        return 0
+    fi
+    printf 'failed'
+    return 1
+}
+
+
+# Core function to handle Spotify download for a single URL
+spotify_download_one() {
+    local url=$1
+    screen
+    printf '%sSpotify (playlist, álbum ou faixa em MP3)%s\n' "$RED" "$RESET"
+    printf '%sO áudio vem do YouTube; os metadados vêm do Spotify.%s\n\n' "$C_DIM" "$RESET"
+    if ! spotify_parse_target "$url"; then
+        printf '%sLink do Spotify inválido. Use playlist, álbum ou faixa.%s\n' "$RED" "$RESET"
+        pause
+        return 1
+    fi
+    local raw_tracks
+    raw_tracks=$(spotify_get_tracks "$SPOTIFY_KIND" "$SPOTIFY_ID")
+    if [[ -z "$raw_tracks" ]]; then
+        printf '%sNenhuma faixa encontrada.%s\n' "$RED" "$RESET"
+        pause
+        return 1
+    fi
+    local coll_name=''
+    IFS= read -r coll_name <<< "$raw_tracks"
+    local track_lines="${raw_tracks#*$'\n'}"
+    local -a t_artists=() t_titles=() t_albums=() t_durs=()
+    local count=0
+    while IFS=$'\t' read -r a t alb d; do
+        [[ -z "$t" ]] && continue
+        t_artists+=("$a")
+        t_titles+=("$t")
+        t_albums+=("$alb")
+        t_durs+=("$d")
+        ((count++))
+    done <<< "$track_lines"
+    
+    if ((count == 0)); then
+        printf '%sNenhuma faixa encontrada.%s\n' "$RED" "$RESET"
+        pause
+        return 1
+    fi
+    
+    printf '\n%s%s - %d faixas%s\n\n' "$CYAN" "$coll_name" "$count" "$RESET"
+    local i
+    for ((i = 0; i < count; i++)); do
+        printf '%02d  %s - %s  (%s)\n' "$((i + 1))" "${t_artists[i]}" "${t_titles[i]}" "$(spotify_format_duration "${t_durs[i]}")"
+    done
+    
+    printf '\nFaixas (ENTER = todas, ex.: 1,3,5-8): '
+    local selection
+    IFS= read -r selection
+    
+    local -a wanted=()
+    if [[ -z "$selection" || "$selection" =~ ^(t|tudo|all|\*)$ ]]; then
+        for ((i = 0; i < count; i++)); do wanted+=("$i"); done
+    else
+        IFS=',' read -ra parts <<< "$selection"
+        for part in "${parts[@]}"; do
+            part=$(printf '%s' "$part" | tr -d '[:space:]')
+            if [[ "$part" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+                local first=${BASH_REMATCH[1]} last=${BASH_REMATCH[2]} swap
+                ((first > last)) && { swap=$first; first=$last; last=$swap; }
+                for ((i = first; i <= last; i++)); do
+                    if ((i >= 1 && i <= count)); then wanted+=("$((i - 1))"); fi
+                done
+            elif [[ "$part" =~ ^[0-9]+$ ]]; then
+                if ((part >= 1 && part <= count)); then wanted+=("$((part - 1))"); fi
+            fi
+        done
+    fi
+    
+    # Deduplica preservando ordem
+    local -a final_picks=()
+    local -A seen=()
+    for w in "${wanted[@]}"; do
+        if [[ -z "${seen[$w]:-}" ]]; then
+            seen[$w]=1
+            final_picks+=("$w")
+        fi
+    done
+    
+    if ((${#final_picks[@]} == 0)); then
+        printf '%sNenhuma faixa selecionada.%s\n' "$RED" "$RESET"
+        pause
+        return 1
+    fi
+    
+    local safe_coll dest_dir
+    safe_coll=$(spotify_safe_filename "$coll_name")
+    dest_dir="${DOWNLOAD_DIR}/Spotify/${safe_coll}"
+    mkdir -p "$dest_dir"
+    printf '\n%s%d faixa(s) para: %s%s\n\n' "$CYAN" "${#final_picks[@]}" "$dest_dir" "$RESET"
+    
+    local ok=0 skipped=0 pos=0
+    local -a failed=()
+    for p in "${final_picks[@]}"; do
+        ((pos++))
+        local art="${t_artists[p]}" tit="${t_titles[p]}" alb="${t_albums[p]}" dur="${t_durs[p]}"
+        local idx=$((p + 1))
+        printf '[%d/%d] %s - %s\n' "$pos" "${#final_picks[@]}" "$art" "$tit"
+        local vid
+        vid=$(find_youtube_match "$art" "$tit" "$dur")
+        if [[ -z "$vid" ]]; then
+            printf '  %snão encontrado no YouTube%s\n' "$YELLOW" "$RESET"
+            failed+=("${art} - ${tit}")
+            continue
+        fi
+        local status
+        status=$(save_spotify_track "$idx" "$art" "$tit" "$alb" "$vid" "$dest_dir")
+        case "$status" in
+            ok) ((ok++)) ;;
+            skipped) ((skipped++)) ;;
+            *) printf '  %sfalhou ao baixar%s\n' "$YELLOW" "$RESET"; failed+=("${art} - ${tit}") ;;
+        esac
+    done
+    
+    printf '\n%sConcluído: %d baixada(s), %d já existia(m), %d falha(s).%s\n' "$GREEN" "$ok" "$skipped" "${#failed[@]}" "$RESET"
+    for f in "${failed[@]}"; do printf '  %sfalhou: %s%s\n' "$YELLOW" "$f" "$RESET"; done
+    complete 0
+}
+
+add_to_spotify_queue() {
+    screen
+    printf '%sCole o link do Spotify para adicionar à fila.%s\n\n' "$RED" "$RESET"
+    printf 'Cole o link: '
+    IFS= read -r URL || return 0
+    if [[ -z "${URL//[[:space:]]/}" ]]; then
+        printf 'Link vazio.\n'
+        pause
+        return 1
+    fi
+    if ! spotify_parse_target "$URL"; then
+        printf '%sLink do Spotify inválido. Use playlist, álbum ou faixa.%s\n' "$RED" "$RESET"
+        pause
+        return 1
+    fi
+    SPOTIFY_QUEUE+=("$URL")
+    printf '%sLink adicionado à fila. %d itens na fila.%s\n' "$GREEN" "${#SPOTIFY_QUEUE[@]}" "$RESET"
+    pause
+}
+
+process_spotify_queue() {
+    if (( ${#SPOTIFY_QUEUE[@]} == 0 )); then
+        printf '%sA fila Spotify está vazia.%s\n' "$CYAN" "$RESET"
+        pause
+        return 0
+    fi
+    
+    printf '%sIniciando processamento da fila Spotify (%d itens).%s\n' "$CYAN" "${#SPOTIFY_QUEUE[@]}" "$RESET"
+    
+    local i
+    for ((i = 0; i < ${#SPOTIFY_QUEUE[@]}; i++)); do
+        local url="${SPOTIFY_QUEUE[i]}"
+        printf '\n==================================================\n'
+        printf 'PROCESSANDO ITEM %d/%d: %s\n' "$((i+1))" "${#SPOTIFY_QUEUE[@]}" "$url"
+        printf '==================================================\n'
+        spotify_download_one "$url"
+    done
+    
+    SPOTIFY_QUEUE=()
+    printf '\n%sProcessamento da fila concluído. Fila limpa.%s\n' "$GREEN" "$RESET"
+    pause
+}
+
+start_spotify_download() {
+    screen
+    printf '%sSpotify (playlist, álbum ou faixa em MP3)%s\n' "$RED" "$RESET"
+    printf '%sO áudio vem do YouTube; os metadados vêm do Spotify.%s\n\n' "$C_DIM" "$RESET"
+    printf 'Cole o link: '
+    IFS= read -r URL || return 0
+    if [[ -z "${URL//[[:space:]]/}" ]]; then
+        printf 'Link vazio.\n'
+        pause
+        return 1
+    fi
+    spotify_download_one "$URL"
+}
+
+MENU_LABELS=("Vídeo MP4" "Áudio MP3" "Playlist MP4" "Playlist MP3" "Escolher qualidade"
+    "TikTok" "Abrir pasta de downloads" "Atualizar dependências" "Sobre"
+    "Usar cookies do navegador" "Verificar atualização do yt" "Spotify (playlist MP3)"
+    "Fila Spotify: Adicionar link" "Fila Spotify: Baixar tudo" "Sair")
+MENU_CODES=(1 2 3 4 5 6 7 8 9 10 11 12 13 14 0)
+
+# Smiley em 14 colunas x 11 linhas de pontos Braille (gerado por tools/gen-banner.py).
+# Cada célula tem 3 dígitos hexadecimais: máscara Braille (2) e intensidade do vermelho (1).
+SMILEY_ROWS=(
+    '000 000 000 36a f6a ffa f6a e4a c49 408 000 000 000 000'
+    '000 000 000 000 c0b c4d 000 099 19b 3ba a6c 40d 000 000'
+    '000 808 f4b 1ec 0ba 097 000 000 000 000 000 39b c6c 000'
+    '80b 7ec 019 000 c08 409 000 80a e4c e4b 409 000 39a 46c'
+    'feb 078 000 bea 1ba 0bb 000 08a 017 b9a 03b 000 000 ff9'
+    'b9a c79 000 b8a 80a 000 000 000 80a f8a 000 000 a0c 07c'
+    '000 3bc e6b 788 b89 1fc 76b 3fa 0bc 017 80b f4a 0fb 000'
+    '000 000 08b 3bb f6a e4b e7b e4b 34b 7eb 0bc 000 000 000'
+    '000 000 000 000 189 000 000 000 000 47a 000 000 000 000'
+    '000 000 000 000 000 000 000 000 000 479 000 000 000 000'
+    '000 000 000 000 000 000 000 000 000 078 000 000 000 000'
+)
+ART404=(
+    '██  ██  ████  ██  ██'
+    '██  ██ ██  ██ ██  ██'
+    '██████ ██  ██ ██████'
+    '    ██ ██  ██     ██'
+    '    ██  ████      ██'
+)
+
+F_RESET="${ESC}[0m${ESC}[48;2;0;0;0m"
+F_BOLD="${ESC}[1m"
+C_BORDER="${ESC}[38;2;29;74;36m"
+C_LINE="${ESC}[38;2;58;74;64m"
+C_DIVIDER="${ESC}[38;2;76;32;38m"
+C_DIM="${ESC}[38;2;132;148;137m"
+C_RED="${ESC}[38;2;255;45;70m"
+C_PINK="${ESC}[38;2;255;51;85m"
+C_GREEN="${ESC}[38;2;93;255;56m"
+C_YELLOW="${ESC}[38;2;255;193;7m"
+C_CYAN="${ESC}[38;2;94;231;255m"
+C_WHITE="${ESC}[38;2;228;238;229m"
+C_SELECTED="${ESC}[48;2;93;255;56m${ESC}[38;2;0;0;0m"
+C_CYAN="${ESC}[38;2;94;231;255m"
+C_WHITE="${ESC}[38;2;228;238;229m"
+C_SELECTED="${ESC}[48;2;93;255;56m${ESC}[38;2;0;0;0m"
+
+SMILEY_LINES=()
+FRAME_LINES=()
+UI_W=76
+UI_PAD=''
+VP=''
+ROWS=24
+COLS=80
+
+utf8_ok() {
+    local t
+    printf -v t '\u2588'
+    ((${#t} == 1)) && return 0
+    export LC_ALL=C.UTF-8
+    printf -v t '\u2588'
+    ((${#t} == 1))
+}
+
+ui_wanted() {
+    [[ -t 0 && -t 1 && -z "${NO_COLOR:-}" && "${YT_MENU:-}" != simple ]] || return 1
+    [[ "${TERM:-dumb}" != dumb && "${TERM:-}" != linux ]] || return 1
+    utf8_ok
+}
+
+term_size() {
+    local size
+    size=$(stty size </dev/tty 2>/dev/null) || size=''
+    if [[ "$size" =~ ^([0-9]+)\ ([0-9]+)$ ]]; then
+        ROWS=${BASH_REMATCH[1]}; COLS=${BASH_REMATCH[2]}
+    else
+        ROWS=24; COLS=80
+    fi
+}
+
+# Converte o smiley em linhas ANSI: um caractere Braille por célula, cor pela intensidade.
+build_smiley() {
+    ((${#SMILEY_LINES[@]})) && return
+    local row line cell mask hex ch x
+    local -a cells=() level_fg=()
+    for ((x = 0; x < 16; x++)); do
+        level_fg[x]="${ESC}[38;2;$((x * 255 / 15));$((x * x * 40 / 225));$((x * x * 62 / 225))m"
+    done
+    for row in "${SMILEY_ROWS[@]}"; do
+        read -ra cells <<<"$row"
+        line=''
+        for cell in "${cells[@]}"; do
+            mask=$((16#${cell:0:2}))
+            if ((mask == 0)); then
+                line+=' '
+            else
+                printf -v hex '%04x' $((0x2800 + mask))
+                # shellcheck disable=SC2059
+                printf -v ch "\\u$hex"
+                line+="${level_fg[16#${cell:2:1}]}${ch}"
+            fi
+        done
+        SMILEY_LINES+=("$line$F_RESET")
+    done
+}
+
+# Preenche VP com o texto (que pode ter ANSI) completado com espaços até a largura visível $2.
+vis_pad() {
+    local plain=${1//$'\033'\[*([0-9;])m/}
+    local n=${#plain}
+    VP=$1
+    if ((n < $2)); then printf -v VP '%s%*s' "$1" $(($2 - n)) ''; fi
+    return 0
+}
+
+vis_center() {
+    local plain=${1//$'\033'\[*([0-9;])m/}
+    local left=$((($2 - ${#plain}) / 2))
+    ((left < 0)) && left=0
+    printf -v VP '%*s%s' "$left" '' "$1"
+}
+
+repeat_char() { # $1 = caractere, $2 = vezes → VP
+    printf -v VP '%*s' "$2" ''
+    VP=${VP// /$1}
+}
+
+add_line() { # $1 = conteúdo interno (será completado até UI_W colunas)
+    vis_pad "$1" "$UI_W"
+    FRAME_LINES+=("${UI_PAD}${C_BORDER}│${F_RESET}${VP}${C_BORDER}│${F_RESET}")
+}
+
+add_header_row() { # $1 = painel esquerdo, $2 = largura dele, $3 = painel direito
+    vis_pad "$1" "$2"
+    add_line "${VP}${C_DIVIDER}│${F_RESET}$3"
+}
+
+# Monta FRAME_LINES para um terminal COLS x ROWS com o item $1 selecionado.
+# Retorna 1 quando a janela é pequena demais para a moldura.
+build_frame() {
+    local sel=$1 header=0 total n i rule short_dir max num label plain
+    UI_W=76
+    ((COLS - 2 < UI_W)) && UI_W=$((COLS - 2))
+    ((UI_W < 44)) && return 1
+    if ((UI_W >= 66 && ROWS >= 34)); then header=11
+    elif ((UI_W >= 66 && ROWS >= 29)); then header=6
+    fi
+    n=${#MENU_CODES[@]}
+    total=$((11 + n + header))
+    ((ROWS < total)) && return 1
+    printf -v UI_PAD '%*s' $(((COLS - UI_W - 2) / 2)) ''
+    FRAME_LINES=()
+    build_smiley
+
+    repeat_char '─' "$UI_W"
+    FRAME_LINES+=("${UI_PAD}${C_BORDER}┌${VP}┐${F_RESET}")
+    vis_pad " ${C_RED}●${F_RESET} ${C_GREEN}●${F_RESET} ${C_GREEN}●${F_RESET}" $((UI_W - 14))
+    add_line "${VP}${C_DIM}/dev/tty — yt ${F_RESET}"
+
+    if ((header == 11)); then
+        local lp right
+        printf -v lp '%*s' 8 ''
+        for ((i = 0; i < 11; i++)); do
+            case $i in
+                1|2|3|4|5) right="   ${C_PINK}${F_BOLD}${ART404[i - 1]}${F_RESET}" ;;
+                7) right="   ${C_WHITE}${F_BOLD}ERROR-404${F_RESET}" ;;
+                8) right="   ${C_DIM}O sinal foi perdido no caminho.${F_RESET}" ;;
+                9) right="   ${C_DIM}Console online.${F_RESET}" ;;
+                *) right='' ;;
+            esac
+            add_header_row "${lp}${SMILEY_LINES[i]}" 30 "$right"
+        done
+    elif ((header == 6)); then
+        local right left
+        for ((i = 0; i < 6; i++)); do
+            case $i in
+                2) right="   ${C_WHITE}${F_BOLD}ERROR-404${F_RESET}" ;;
+                3) right="   ${C_DIM}O sinal foi perdido no caminho.${F_RESET}" ;;
+                4) right="   ${C_DIM}Console online.${F_RESET}" ;;
+                *) right='' ;;
+            esac
+            left=''
+            ((i >= 1)) && left="   ${C_PINK}${F_BOLD}${ART404[i - 1]}${F_RESET}"
+            add_header_row "$left" 26 "$right"
+        done
+    fi
+
+    add_line ''
+    vis_center "${C_RED}${F_BOLD}ERROR404 // MEDIA CONSOLE${F_RESET}" "$UI_W"; add_line "$VP"
+    vis_center "${C_RED}[ v${VERSION} ]${F_RESET}" "$UI_W"; add_line "$VP"
+    repeat_char '─' $((UI_W - 4)); rule="  ${C_LINE}${VP}${F_RESET}"
+    add_line "$rule"
+    add_line "  ${C_CYAN}status: online // select an option${F_RESET}"
+    for ((i = 0; i < ${#MENU_CODES[@]}; i++)); do
+        printf -v num '%02d' "${MENU_CODES[i]}"
+        label=${MENU_LABELS[i]}
+        if ((i == sel)); then
+            plain=" ${num}  ${label}"
+            vis_pad "$plain" $((UI_W - 4))
+            add_line "  ${C_SELECTED}${VP}${F_RESET}"
+        else
+            add_line "   ${C_RED}${num}${C_GREEN}  ${label}${F_RESET}"
+        fi
+    done
+    add_line ''
+    add_line "$rule"
+    short_dir=$DOWNLOAD_DIR
+    [[ "$short_dir" == "$HOME"* ]] && short_dir="~${short_dir#"$HOME"}"
+    max=$((UI_W - 4 - 11 - 3))
+    if ((${#short_dir} > max)); then short_dir="…${short_dir: -$((max - 1))}"; fi
+    add_line "  ${C_DIM}downloads: ${short_dir}_ ${ESC}[5m${C_WHITE}█${F_RESET}"
+    repeat_char '─' "$UI_W"
+    FRAME_LINES+=("${UI_PAD}${C_BORDER}└${VP}┘${F_RESET}")
+}
+
+draw_frame() { # $1 = 1 para limpar a tela inteira antes (após redimensionar)
+    local out="${F_RESET}${ESC}[H" line i last=$((${#FRAME_LINES[@]} - 1))
+    [[ "$1" == 1 ]] && out+="${ESC}[2J"
+    for ((i = 0; i <= last; i++)); do
+        line=${FRAME_LINES[i]}
+        out+="${line}${ESC}[K"
+        ((i < last)) && out+=$'\n'
+    done
+    printf '%s%s[J' "$out" "$ESC"
+}
+
+# Menu com setas, j/k, Home/End, Enter e digitação do número (ex.: 1, 01, 10).
+# Define CHOICE com o código clássico da opção; retorna 1 se a janela não comporta o visual.
+menu_interactive() {
+    local sel=0 dirty=2 key seq numbuf='' n=${#MENU_CODES[@]} status i
+    printf '%s' "${ESC}[?25l"
+    trap 'dirty=2' WINCH
+    while true; do
+        if ((dirty)); then
+            term_size
+            if ! build_frame "$sel"; then
+                trap - WINCH; printf '%s' "${ESC}[?25h"
+                return 1
+            fi
+            if ((dirty == 2)); then draw_frame 1; else draw_frame 0; fi
+            dirty=0
+        fi
+        status=0
+        # O timeout deixa o trap de WINCH (redimensionamento) rodar sem esperar uma tecla.
+        IFS= read -rsn1 -t 0.5 key || status=$?
+        if ((status > 128)); then continue; fi
+        if ((status != 0)); then trap - WINCH; printf '%s' "${ESC}[?25h"; exit 0; fi
+        [[ "$key" == [0-9] ]] || numbuf=''
+        case "$key" in
+            "$ESC")
+                seq=''
+                IFS= read -rsn2 -t 0.05 seq || true
+                case "$seq" in
+                    '[A'|OA) sel=$(((sel + n - 1) % n)); dirty=1 ;;
+                    '[B'|OB) sel=$(((sel + 1) % n)); dirty=1 ;;
+                    '[H'|OH) sel=0; dirty=1 ;;
+                    '[F'|OF) sel=$((n - 1)); dirty=1 ;;
+                    '[1'|'[7') IFS= read -rsn1 -t 0.05 seq || true; sel=0; dirty=1 ;;
+                    '[4'|'[8') IFS= read -rsn1 -t 0.05 seq || true; sel=$((n - 1)); dirty=1 ;;
+                    '[5'|'[6') IFS= read -rsn1 -t 0.05 seq || true ;;
+                esac
+                ;;
+            k|K) sel=$(((sel + n - 1) % n)); dirty=1 ;;
+            j|J) sel=$(((sel + 1) % n)); dirty=1 ;;
+            q|Q|$'\004') CHOICE=0; break ;;
+            '') CHOICE=${MENU_CODES[sel]}; break ;;
+            [0-9])
+                numbuf+=$key
+                ((${#numbuf} > 2)) && numbuf=$key
+                for _try in 1 2; do
+                    for ((i = 0; i < n; i++)); do
+                        if ((10#${MENU_CODES[i]} == 10#$numbuf)); then sel=$i; dirty=1; break 2; fi
+                    done
+                    numbuf=$key
+                done
+                ;;
+        esac
+    done
+    trap - WINCH
+    printf '%s' "${ESC}[?25h"
+    return 0
+}
+
+menu_simple() {
+    local i num
+    screen
+    printf '%s%sERROR404 // MEDIA CONSOLE  [ v%s ]%s\n\n' "$RED" "$BOLD" "$VERSION" "$RESET"
+    printf '%sstatus: online // select an option%s\n\n' "$CYAN" "$RESET"
+    for ((i = 0; i < ${#MENU_CODES[@]}; i++)); do
+        printf -v num '%02d' "${MENU_CODES[i]}"
+        printf '%s%s%s  %s%s\n' "$RED" "$num" "$GREEN" "${MENU_LABELS[i]}" "$RESET"
+    done
+    printf '\nDownloads: %s\n\n%sEscolha: %s' "$DOWNLOAD_DIR" "$RED" "$GREEN"
+}
+
+# Prévia de um quadro (usada em testes e para conferir o visual): YT_PREVIEW=100x40 yt
+preview_frame() {
+    local i last
+    if [[ "$YT_PREVIEW" =~ ^([0-9]+)x([0-9]+)$ ]]; then
+        COLS=${BASH_REMATCH[1]}; ROWS=${BASH_REMATCH[2]}
+    else
+        COLS=100; ROWS=40
+    fi
+    build_frame "${YT_PREVIEW_SEL:-0}" || { printf 'Janela pequena demais para a prévia.\n' >&2; exit 1; }
+    last=$((${#FRAME_LINES[@]} - 1))
+    for ((i = 0; i <= last; i++)); do printf '%s\n' "${FRAME_LINES[i]}"; done
+}
+
+run_choice() {
+    local choice=$1
+    case "$choice" in 0[0-9]) choice=${choice#0} ;; esac
+    case "$choice" in
+        1) download MP4 no ;;
+        2) download MP3 no ;;
+        3) download MP4 yes ;;
+        4) download MP3 yes ;;
+        5) choose_quality ;;
+        6) download_tiktok ;;
+        7) open_folder || pause ;;
+        8) update_dependencies ;;
+        9) about ;;
+        10) configure_browser_cookies ;;
+        11) self_update ;;
+        12) start_spotify_download ;;
+        13) add_to_spotify_queue ;;
+        14) process_spotify_queue ;;
+        0) exit 0 ;;
+        *) printf 'Opção inválida.\n'; pause ;;
+    esac
+}
+
+if [[ -n "${YT_PREVIEW:-}" ]]; then
+    utf8_ok || true
+    preview_frame
+    exit 0
+fi
+
+check_dependencies
+while true; do
+    if ui_wanted && menu_interactive; then
+        choice=$CHOICE
+    else
+        menu_simple
+        IFS= read -r choice || exit 0
+    fi
+    run_choice "$choice"
+done
