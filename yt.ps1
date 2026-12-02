@@ -776,10 +776,10 @@ function Get-SmileyLines {
 function New-Frame([int]$Selected, [int]$Cols, [int]$Rows) {
     $w = [Math]::Min(76, $Cols - 2)
     if ($w -lt 44) { return $null }
-    $header = 0
-    if ($w -ge 66 -and $Rows -ge 34) { $header = 11 }
-    elseif ($w -ge 66 -and $Rows -ge 29) { $header = 6 }
     $n = $MenuCodes.Count
+    $header = 0
+    if ($w -ge 66 -and $Rows -ge (22 + $n)) { $header = 11 }
+    elseif ($w -ge 66 -and $Rows -ge (17 + $n)) { $header = 6 }
     if ($Rows -lt (11 + $n + $header)) { return $null }
 
     $pad = ' ' * [int][Math]::Floor(($Cols - $w - 2) / 2)

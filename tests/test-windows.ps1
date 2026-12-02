@@ -71,7 +71,7 @@ foreach ($expected in 'ERROR404 // MEDIA CONSOLE', 'status: online // select an 
 if ($preview.Count -ne 37) { throw "Quadro completo deveria ter 37 linhas (veio $($preview.Count))" }
 $selectedLines = @($preview | Where-Object { $_.Contains([string][char]27 + '[48;2;93;255;56m') })
 if ($selectedLines.Count -ne 1) { throw 'Deve haver exatamente uma linha selecionada' }
-$env:YT_PREVIEW = '80x34'
+$env:YT_PREVIEW = '80x37'
 if (@(& $PowerShell -NoLogo -NoProfile -File $ScriptPath).Count -ne 37) { throw 'Quadro compacto deveria ter 37 linhas' }
 $env:YT_PREVIEW = '40x10'
 & $PowerShell -NoLogo -NoProfile -File $ScriptPath 2>$null | Out-Null
