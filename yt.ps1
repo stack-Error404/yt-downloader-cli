@@ -254,37 +254,44 @@ function Save-SpotifyTrack($Track, [string]$VideoId, [string]$DestDir) {
     }
 }
 
-function Spotify-DownloadOne([string]$Url) {
+# $AutoSelect = 'auto' baixa todas as faixas sem perguntar (modo fila);
+# 'interactive' (padrão) pede a seleção de faixas ao usuário.
+function Spotify-DownloadOne([string]$Url, [string]$AutoSelect = 'interactive') {
     Clear-Menu
     Write-Host 'Spotify (playlist, album ou faixa em MP3)' -ForegroundColor Red
     Write-Host 'O audio vem do YouTube; os metadados vem do Spotify.' -ForegroundColor DarkGray
     $target = Get-SpotifyTarget $Url
     if (-not $target) {
         Write-Host 'Link do Spotify invalido. Use playlist, album ou faixa.' -ForegroundColor Red
-        Pause-Menu
+        if ($AutoSelect -ne 'auto') { Pause-Menu }
         return $false
     }
     try {
         $result = Get-SpotifyTracks $target.Kind $target.Id
     } catch {
         Write-Host "Falha ao ler o Spotify: $($_.Exception.Message)" -ForegroundColor Red
-        Pause-Menu
+        if ($AutoSelect -ne 'auto') { Pause-Menu }
         return $false
     }
     if (-not $result.Tracks -or $result.Tracks.Count -eq 0) {
         Write-Host 'Nenhuma faixa encontrada.' -ForegroundColor Red
-        Pause-Menu
+        if ($AutoSelect -ne 'auto') { Pause-Menu }
         return $false
     }
     Write-Host "`n$($result.Name) - $($result.Tracks.Count) faixas`n" -ForegroundColor Cyan
     foreach ($track in $result.Tracks) {
         Write-Host ('{0:00}  {1} - {2}  ({3})' -f $track.Index, $track.Artist, $track.Title, (Format-SpotifyDuration $track.DurationMs))
     }
-    $selection = Read-Host "`nFaixas (ENTER = todas, ex.: 1,3,5-8)"
-    $picked = @(Select-SpotifyTracks $result.Tracks $selection)
+    if ($AutoSelect -eq 'auto') {
+        Write-Host "`nBaixando todas as $($result.Tracks.Count) faixas da fila...`n" -ForegroundColor Green
+        $picked = @($result.Tracks)
+    } else {
+        $selection = Read-Host "`nFaixas (ENTER = todas, ex.: 1,3,5-8)"
+        $picked = @(Select-SpotifyTracks $result.Tracks $selection)
+    }
     if ($picked.Count -eq 0) {
         Write-Host 'Nenhuma faixa selecionada.' -ForegroundColor Red
-        Pause-Menu
+        if ($AutoSelect -ne 'auto') { Pause-Menu }
         return $false
     }
     $destDir = Join-Path (Join-Path $DownloadDir 'Spotify') (ConvertTo-SafeFileName $result.Name)
@@ -313,7 +320,7 @@ function Spotify-DownloadOne([string]$Url) {
     }
     Write-Host "`nConcluido: $ok baixada(s), $skipped ja existia(m), $($failed.Count) falha(s)." -ForegroundColor Green
     foreach ($item in $failed) { Write-Host "  falhou: $item" -ForegroundColor Yellow }
-    Complete-Download 0
+    if ($AutoSelect -ne 'auto') { Complete-Download 0 }
     return $true
 }
 
@@ -323,19 +330,39 @@ function Start-SpotifyDownload {
 }
 
 function Add-ToSpotifyQueue {
-    Clear-Menu
-    Write-Host 'Adicionar link do Spotify a fila' -ForegroundColor Red
-    Write-Host 'Cole o link da playlist, album ou faixa do Spotify.' -ForegroundColor DarkGray
-    if (-not (Read-Url)) { Pause-Menu; return }
-    $target = Get-SpotifyTarget $script:Url
-    if (-not $target) {
-        Write-Host 'Link do Spotify invalido. Use playlist, album ou faixa.' -ForegroundColor Red
-        Pause-Menu
-        return
+    # Loop: permite adicionar vários links sem voltar ao menu principal.
+    while ($true) {
+        Clear-Menu
+        Write-Host 'Adicionar link do Spotify a fila' -ForegroundColor Red
+        Write-Host 'Cole o link da playlist, album ou faixa do Spotify (ou digite "voltar").' -ForegroundColor DarkGray
+        $url = Read-Host 'Cole o link'
+        if ([string]::IsNullOrWhiteSpace($url)) {
+            Write-Host 'Link vazio.' -ForegroundColor Red
+            continue
+        }
+        if ($url.Trim().ToLowerInvariant() -eq 'voltar') {
+            Write-Host 'Retornando ao menu...'
+            Pause-Menu
+            return
+        }
+        $target = Get-SpotifyTarget $url
+        if (-not $target) {
+            Write-Host 'Link do Spotify invalido. Use playlist, album ou faixa.' -ForegroundColor Red
+            Pause-Menu
+            continue
+        }
+        $script:SpotifyQueue.Add($url.Trim()) | Out-Null
+        Write-Host "`n=== Fila Spotify atual ($($script:SpotifyQueue.Count) itens) ===" -ForegroundColor Cyan
+        for ($i = 0; $i -lt $script:SpotifyQueue.Count; $i++) {
+            Write-Host ("  {0}: {1}" -f ($i + 1), $script:SpotifyQueue[$i])
+        }
+        $again = Read-Host "`nDeseja adicionar outro link? [s/ENTER para continuar, n para voltar ao menu]"
+        if ($again -and $again.Trim().ToLowerInvariant() -notin @('s', 'sim')) {
+            Write-Host 'Retornando ao menu...'
+            Pause-Menu
+            return
+        }
     }
-    $script:SpotifyQueue.Add($script:Url) | Out-Null
-    Write-Host "`nLink adicionado a fila. $($script:SpotifyQueue.Count) item(ns) na fila." -ForegroundColor Green
-    Pause-Menu
 }
 
 function Process-SpotifyQueue {
@@ -346,13 +373,19 @@ function Process-SpotifyQueue {
         return
     }
     Write-Host "Processando fila Spotify ($($script:SpotifyQueue.Count) item(ns))..." -ForegroundColor Cyan
-    $index = 0
-    foreach ($url in $script:SpotifyQueue) {
-        $index++
+    Write-Host 'Os itens serao processados automaticamente em sequencia.' -ForegroundColor Cyan
+    $total = $script:SpotifyQueue.Count
+    for ($i = 0; $i -lt $total; $i++) {
+        $url = $script:SpotifyQueue[$i]
         Write-Host "=================================================="
-        Write-Host ("PROCESSANDO ITEM {0}/{1}: {2}" -f $index, $script:SpotifyQueue.Count, $url)
+        Write-Host ("PROCESSANDO ITEM {0}/{1}: {2}" -f ($i + 1), $total, $url)
         Write-Host "=================================================="
-        Spotify-DownloadOne $url | Out-Null
+        $ok = Spotify-DownloadOne $url 'auto'
+        if (-not $ok) { Write-Host 'Falha ao processar este item, seguindo para o proximo.' -ForegroundColor Yellow }
+        if ($i -lt $total - 1) {
+            Write-Host "`nPronto. Iniciando proximo item automaticamente em 3 segundos..." -ForegroundColor Cyan
+            Start-Sleep -Seconds 3
+        }
     }
     $script:SpotifyQueue.Clear()
     Write-Host "`nProcessamento da fila concluido. Fila limpa." -ForegroundColor Green
