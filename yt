@@ -133,9 +133,10 @@ fi
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
     CYAN=$'\033[38;2;94;231;255m'; GREEN=$'\033[38;2;93;255;56m'
     RED=$'\033[38;2;255;45;70m'
+    YELLOW=$'\033[38;2;255;193;7m'
     BG=$'\033[48;2;0;0;0m'; BOLD=$'\033[1m'; RESET=$'\033[0m'
 else
-    CYAN=''; GREEN=''; RED=''; BG=''; BOLD=''; RESET=''
+    CYAN=''; GREEN=''; RED=''; YELLOW=''; BG=''; BOLD=''; RESET=''
 fi
 
 screen() {
@@ -932,9 +933,6 @@ C_RED="${ESC}[38;2;255;45;70m"
 C_PINK="${ESC}[38;2;255;51;85m"
 C_GREEN="${ESC}[38;2;93;255;56m"
 C_YELLOW="${ESC}[38;2;255;193;7m"
-C_CYAN="${ESC}[38;2;94;231;255m"
-C_WHITE="${ESC}[38;2;228;238;229m"
-C_SELECTED="${ESC}[48;2;93;255;56m${ESC}[38;2;0;0;0m"
 C_CYAN="${ESC}[38;2;94;231;255m"
 C_WHITE="${ESC}[38;2;228;238;229m"
 C_SELECTED="${ESC}[48;2;93;255;56m${ESC}[38;2;0;0;0m"
