@@ -2,6 +2,7 @@
 # Error404 // Media Console
 set -u
 
+source "$(dirname "$0")/lib/functions.sh"
 VERSION="1.3.1"
 AUTHOR="Error404"
 PROJECT_URL="https://github.com/stack-Error404/yt-downloader-cli"
@@ -16,38 +17,7 @@ STATE_DIR="$HOME/.local/share/error404-media-console"
 SPOTIFY_QUEUE=()
 MIN_VERSION_FILE="$STATE_DIR/min-version"
 
-# Compara versões "X.Y.Z" (sem sufixos). Retorna 0 (verdadeiro) se $1 > $2.
-version_gt() {
-    local a=$1 b=$2
-    local -a av bv
-    IFS=. read -r -a av <<<"$a"
-    IFS=. read -r -a bv <<<"$b"
-    local i x y
-    for ((i = 0; i < 3; i++)); do
-        x=${av[i]:-0}; y=${bv[i]:-0}
-        [[ "$x" =~ ^[0-9]+$ ]] || x=0
-        [[ "$y" =~ ^[0-9]+$ ]] || y=0
-        if ((10#$x > 10#$y)); then return 0; fi
-        if ((10#$x < 10#$y)); then return 1; fi
-    done
-    return 1
-}
-
-# Bloqueia a execução se uma atualização já confirmada tornou esta cópia obsoleta.
-# É uma checagem local (sem rede), então nunca falha por indisponibilidade de internet.
-enforce_min_version() {
-    [[ -f "$MIN_VERSION_FILE" ]] || return 0
-    local min
-    min=$(<"$MIN_VERSION_FILE")
-    min=${min//[$' \t\r\n']/}
-    [[ -n "$min" ]] || return 0
-    if version_gt "$min" "$VERSION"; then
-        printf 'Esta cópia (v%s) foi substituída por uma atualização já confirmada (v%s ou mais recente).\n' "$VERSION" "$min" >&2
-        printf 'Abra um novo terminal (o PATH já deve apontar para a versão nova) ou reinstale com install.sh.\n' >&2
-        exit 1
-    fi
-}
-enforce_min_version
+enforce_min_version "$VERSION"
 
 default_download_dir="$HOME/Downloads/YouTube"
 if [[ -n "${TERMUX_VERSION:-}" && -d "$HOME/storage/downloads" ]]; then
